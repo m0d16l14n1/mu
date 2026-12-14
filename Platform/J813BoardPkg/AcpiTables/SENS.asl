@@ -257,6 +257,12 @@ DefinitionBlock ("SENS.aml", "SSDT", 2, "AURORA", "J813SENS", 0x00000001)
             Name (_UID, Zero)
             Name (_CCA, One)
 
+#ifdef NTASI_J813_AUDIO
+            /* AUDIO.asl's AppleAopAudio owns the AOP; sensors are brokered over it. */
+            Name (_CRS, ResourceTemplate ()
+            {
+            })
+#else
             Name (_CRS, ResourceTemplate ()
             {
                 // 0: AOP ASC + RTKit Mailbox (+0x8000)
@@ -276,6 +282,7 @@ DefinitionBlock ("SENS.aml", "SSDT", 2, "AURORA", "J813SENS", 0x00000001)
                     NonCacheable, ReadWrite, 0,
                     0x00000003D067C000, 0x00000003D067FFFF, 0, 0x00004000)
             })
+#endif
 
             Method (_STA, 0, NotSerialized)
             {

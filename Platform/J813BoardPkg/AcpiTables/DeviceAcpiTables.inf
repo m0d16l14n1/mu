@@ -33,6 +33,7 @@
   ISP.asl
   ANE.asl
   SENS.asl
+  AUDIO.asl
 
 [Packages]
   ArmPkg/ArmPkg.dec

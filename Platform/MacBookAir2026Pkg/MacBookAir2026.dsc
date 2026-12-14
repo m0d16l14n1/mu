@@ -32,6 +32,9 @@
   DEFINE NTASI_J813_DISPLAY_DEVICE    = FALSE
   DEFINE NTASI_J813_UNIFIED_DISPLAY   = FALSE
   DEFINE NTASI_J813_GPU_LOCAL_POOL    = FALSE
+  # AOP audio (ACPI AURA8157, AppleAopAudio); needs an aura built with WINDOWS_AUDIO=1. Also
+  # makes the AOP sensors device (AURA8156) resource-less: its sensors are brokered over audio.
+  DEFINE NTASI_J813_AUDIO             = FALSE
   DEFINE MTP_HID_BUILD                = TRUE
   DEFINE NTASI_PLATFORM_BOOT_TIMEOUT  = 0
   DEFINE NTASI_DEBUG_PRINT_ERROR_LEVEL = 0xFFFFEF4F
@@ -61,4 +64,8 @@
   # their own line: with two set, only the last would reach the tables.
   #
   DEFINE J813_ASL_BASE = -DNTASI_J813_ASL=1
-  GCC:*_*_AARCH64_ASLPP_FLAGS = $(J813_ASL_BASE)
+  DEFINE J813_ASL_AUDIO = -DNTASI_J813_ASL=1
+!if $(NTASI_J813_AUDIO) == TRUE
+  DEFINE J813_ASL_AUDIO = -DNTASI_J813_AUDIO=1
+!endif
+  GCC:*_*_AARCH64_ASLPP_FLAGS = $(J813_ASL_BASE) $(J813_ASL_AUDIO)
