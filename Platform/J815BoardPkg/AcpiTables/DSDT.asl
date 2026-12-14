@@ -25,6 +25,13 @@
         Name (AUSD, Zero)
         Name (X0EN, One)
         Name (X1EN, Zero)
+        // ACPI Control-Method Power Button matching FADT EFI_ACPI_6_3_PWR_BUTTON
+        Device (PWRB) {
+            Name (_HID, EisaId ("PNP0C0C"))
+            Name (_UID, 0)
+            Name (_STA, 0x0F)
+        }
+
         //
         // Cluster low power states. On T8101/T8103, there are only 2 clusters, the P and E core clusters,
         // so should be easier to track
@@ -33,14 +40,21 @@
             0, // Version
             0, // Level Index
             1, // Count
-            Package() { // Power Gating state for Cluster
-            1, // Min residency (uS)
-            1, // Wake latency (uS)
-            1, // Flags
-            1, // Arch Context Flags
-            0, //Residency Counter Frequency
-            0, // No Parent State
-            0x00000000, // Integer Entry method (currently NULL, TODO actually add an entry method)
+            Package() { // Retention state for Cluster (PSCI CPU_SUSPEND)
+            100, // Min residency (uS)
+            50,  // Wake latency (uS)
+            1,   // Flags (Enabled)
+            0,   // Arch Context Flags (retention)
+            0,   // Residency Counter Frequency
+            0,   // No Parent State
+            ResourceTemplate () {
+                Register (FFixedHW,
+                0x20,               // Bit Width
+                0x00,               // Bit Offset
+                0x01010000,         // PSCI cluster retention state
+                0x03,               // Access Size (DWord)
+                )
+            },
             ResourceTemplate() { // Null Residency Counter
                 Register (SystemMemory, 0, 0, 0, 0)
             },
@@ -61,17 +75,16 @@
             Package() { // WFI for CPU
             1, // Min residency (uS)
             1, // Wake latency (uS)
-            1, // Flags
+            1, // Flags (Enabled)
             0, // Arch Context Flags
-            0, //Residency Counter Frequency
+            0, // Residency Counter Frequency
             0, // No parent state
             ResourceTemplate () {
-                // Register Entry method
-                Register (SystemMemory,
-                0x00,               // Bit Width
+                Register (FFixedHW,
+                0x20,               // Bit Width
                 0x00,               // Bit Offset
-                0x00,         // Address
-                0x00,               // Access Size
+                0xFFFFFFFF,         // Architectural WFI
+                0x03,               // Access Size (DWord)
                 )
             },
             ResourceTemplate() { // Null Residency Counter
@@ -82,20 +95,19 @@
             },
             "WFI",
             },
-            Package() { // Power Gating state for CPU
-            1, // Min residency (uS)
-            1, // Wake latency (uS)
-            1, // Flags
-            1, // Arch Context Flags
-            0, //Residency Counter Frequency
-            1, // Parent node can be in any state
+            Package() { // Retention standby via PSCI CPU_SUSPEND
+            50, // Min residency (uS)
+            25, // Wake latency (uS)
+            1,  // Flags (Enabled)
+            0,  // Arch Context Flags (retention)
+            0,  // Residency Counter Frequency
+            1,  // Parent node can be in any state
             ResourceTemplate () {
-                // Register Entry method
-                Register (SystemMemory,
-                0x00,               // Bit Width
+                Register (FFixedHW,
+                0x20,               // Bit Width
                 0x00,               // Bit Offset
-                0x00000000,         // Address
-                0x00,               // Access Size
+                0x00010000,         // PSCI CPU_SUSPEND standby retention
+                0x03,               // Access Size (DWord)
                 )
             },
             ResourceTemplate() { // Null Residency Counter
@@ -104,7 +116,7 @@
             ResourceTemplate() { // Null Usage Counter
                 Register (SystemMemory, 0, 0, 0, 0)
             },
-            "CorePwrDn"
+            "CoreRetention"
             },
         })
 
