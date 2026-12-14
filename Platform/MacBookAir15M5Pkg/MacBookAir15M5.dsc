@@ -49,6 +49,11 @@
   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosSystemModel|"MacBook Air (15-inch, M5, 2026)"
   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosSystemModelNumber|"Mac17,4"
   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosSystemSku|"MacBook Air (Mac17,4)"
+  # Boot Windows deterministically. The J815's internal ESP is shared with Linux,
+  # whose \EFI\BOOT\BOOTAA64.EFI (GRUB) MsBootPolicy otherwise reaches first.
+  # With this TRUE, the HDD boot element boots \EFI\Microsoft\Boot\bootmgfw.efi
+  # only and skips every filesystem that lacks it, as on the M4 Airs.
+  gAppleSiliconPkgTokenSpaceGuid.PcdForceWindowsBootManager|TRUE
 
 !include MacBookAirFamilyPkg/T8142MacBookAir.dsc.inc
 
