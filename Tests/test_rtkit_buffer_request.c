@@ -369,6 +369,53 @@ static void test_BootModePreservesOwnership(void)
           h.asc.sent_count == 0);
 }
 
+static uint64_t mgmt(uint64_t type, uint64_t body)
+{
+    return (type << MGMT_TYPE_SHIFT) | body;
+}
+
+/* HELLO (v11-12), the last EPMAP with no system endpoints, IOP power ON. */
+static void queue_cold_boot(struct fake_asc *asc)
+{
+    fake_queue(asc, NTASI_RTKIT_EP_MGMT,
+               mgmt(NTASI_RTKIT_MGMT_HELLO,
+                    NTASI_RTKIT_MIN_VERSION |
+                        ((uint64_t)NTASI_RTKIT_MAX_VERSION
+                         << NTASI_RTKIT_HELLO_MAXVER_SHIFT)));
+    fake_queue(asc, NTASI_RTKIT_EP_MGMT,
+               mgmt(NTASI_RTKIT_MGMT_EPMAP, NTASI_RTKIT_EPMAP_DONE));
+    fake_queue(asc, NTASI_RTKIT_EP_MGMT, mgmt(7u, NTASI_RTKIT_POWER_ON));
+}
+
+static void test_ColdDrainOnlyWhereAsked(void)
+{
+    struct harness h;
+    int status;
+
+    /* No T8142 options: a HELLO already waiting is the handshake. */
+    harness_init(&h);
+    queue_cold_boot(&h.asc);
+    h.runtime.boot_mode = NTASI_RTKIT_BOOT_MODE_COLD;
+    status = ntasi_rtkit_runtime_boot(&h.runtime);
+    CHECK("COLD without cold_drain_stale completes on a waiting HELLO",
+          status == NTASI_RTKIT_RUNTIME_OK && h.runtime.booted);
+    CHECK("COLD without cold_drain_stale drains nothing",
+          h.runtime.stale_drained == 0);
+    CHECK("COLD without cold_drain_stale sends HELLO_ACK, EPMAP and AP power",
+          h.asc.sent_count == 3);
+
+    /* T8142: the previous owner's leftovers are read before RUN. */
+    harness_init(&h);
+    fake_queue(&h.asc, NTASI_RTKIT_EP_MGMT, mgmt(7u, NTASI_RTKIT_POWER_ON));
+    h.runtime.boot_mode = NTASI_RTKIT_BOOT_MODE_COLD;
+    h.runtime.cold_drain_stale = true;
+    status = ntasi_rtkit_runtime_boot(&h.runtime);
+    CHECK("COLD with cold_drain_stale reads the leftover before RUN",
+          h.runtime.stale_drained == 1 &&
+              status == NTASI_RTKIT_RUNTIME_ERR_TIMEOUT &&
+              h.asc.sent_count == 0);
+}
+
 static void test_RepeatRequestIsIdempotent(void)
 {
     struct harness h;
@@ -559,6 +606,7 @@ int main(void)
     test_PreallocatedRequest_2026_07_30_regression();
     test_IovaMaskIs44Bits();
     test_BootModePreservesOwnership();
+    test_ColdDrainOnlyWhereAsked();
     test_RepeatRequestIsIdempotent();
     test_RepeatRequestForLargerBufferIsRefused();
     test_SecondCrashlogRequestMeansCrashed();

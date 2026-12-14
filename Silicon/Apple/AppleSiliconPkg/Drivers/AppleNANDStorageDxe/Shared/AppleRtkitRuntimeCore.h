@@ -108,6 +108,21 @@ struct ntasi_rtkit_runtime {
     bool booted;
     bool crashed;
     enum ntasi_rtkit_boot_mode boot_mode;
+    /*
+     * Set by the caller before ntasi_rtkit_runtime_boot(). enable_i2a sets
+     * I2A_CONTROL.ENABLE before anything else (see AppleAscCore.h).
+     * cold_init_fallback lets a COLD start that got no unprompted HELLO send
+     * INIT once and wait again, as m1n1/aura's cold start does (rtkit_boot()
+     * always sends INIT after the run bit). cold_drain_stale reads I2A dry
+     * before a COLD start's run bit, for a transport whose previous owner can
+     * leave messages behind. The rest is boot evidence.
+     */
+    bool enable_i2a;
+    bool cold_init_fallback;
+    bool cold_drain_stale;
+    bool i2a_enabled;
+    bool cold_hello_after_init;
+    uint32_t stale_drained;
 };
 
 int ntasi_rtkit_runtime_init(struct ntasi_rtkit_runtime *runtime,

@@ -379,8 +379,27 @@ int ntasi_rtkit_runtime_boot(struct ntasi_rtkit_runtime *runtime)
     runtime->iop_power = NTASI_RTKIT_POWER_OFF;
     runtime->ap_power = NTASI_RTKIT_POWER_OFF;
     runtime->system_endpoints = 0;
+    runtime->i2a_enabled = false;
+    runtime->cold_hello_after_init = false;
+    runtime->stale_drained = 0;
+
+    if (runtime->enable_i2a)
+        runtime->i2a_enabled = ntasi_asc_i2a_enable(runtime->asc);
 
     if (runtime->boot_mode == NTASI_RTKIT_BOOT_MODE_COLD) {
+        /*
+         * Only where the caller asks for it: the core is still held (run bit
+         * clear), so nothing it sends now belongs to the new handshake. Read
+         * I2A dry so a leftover from the previous owner is not taken for
+         * HELLO, as aura's nvme_ans_drain() does before its run bit. Other
+         * transports keep the earlier sequence: a HELLO already waiting in
+         * I2A is the handshake's first message.
+         */
+        while (runtime->cold_drain_stale && runtime->stale_drained < 256u) {
+            if (ntasi_asc_receive(runtime->asc, &message) != NTASI_ASC_OK)
+                break;
+            runtime->stale_drained++;
+        }
         ntasi_asc_cpu_start_exclusive(runtime->asc);
     } else if (runtime->boot_mode == NTASI_RTKIT_BOOT_MODE_M1N1) {
         ntasi_asc_cpu_start(runtime->asc);
@@ -394,6 +413,18 @@ int ntasi_rtkit_runtime_boot(struct ntasi_rtkit_runtime *runtime)
             return status;
     }
     status = receive_bounded(runtime, &message);
+    if (status == NTASI_RTKIT_RUNTIME_ERR_TIMEOUT &&
+        runtime->boot_mode == NTASI_RTKIT_BOOT_MODE_COLD &&
+        runtime->cold_init_fallback) {
+        /* No unprompted HELLO: ask for it, as m1n1/aura's cold start does. */
+        status = send_message(runtime, NTASI_RTKIT_EP_MGMT,
+                              with_type(MGMT_IOP_POWER_STATE) |
+                                  NTASI_RTKIT_POWER_INIT);
+        if (status != 0)
+            return status;
+        runtime->cold_hello_after_init = true;
+        status = receive_bounded(runtime, &message);
+    }
     if (status != 0)
         return status;
     if (message.endpoint != NTASI_RTKIT_EP_MGMT ||

@@ -88,6 +88,21 @@ bool ntasi_asc_cpu_running(struct ntasi_asc_transport *transport)
             NTASI_ASC_CPU_CONTROL_START) != 0;
 }
 
+bool ntasi_asc_i2a_enable(struct ntasi_asc_transport *transport)
+{
+    uint32_t value;
+
+    if (transport == NULL || transport->ops.mailbox_write32 == NULL)
+        return false;
+    value = transport->ops.mailbox_read32(transport->opaque,
+                                          transport->hw->i2a_control);
+    if ((value & NTASI_ASC_MBOX_CONTROL_ENABLE) == 0)
+        transport->ops.mailbox_write32(transport->opaque,
+                                       transport->hw->i2a_control,
+                                       value | NTASI_ASC_MBOX_CONTROL_ENABLE);
+    return true;
+}
+
 bool ntasi_asc_can_send(struct ntasi_asc_transport *transport)
 {
     return (transport->ops.mailbox_read32(transport->opaque,
