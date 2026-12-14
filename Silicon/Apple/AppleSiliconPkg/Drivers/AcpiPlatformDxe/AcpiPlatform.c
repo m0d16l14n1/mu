@@ -57,6 +57,7 @@
 #include "AuraJ516cGpuDevice.h"
 #include "AuraJ313GpuDevice.h"
 #include "AuraUsbAcpiPublisher.h"
+#include "AuraDcpExtAcpiPublisher.h"
 
 #include <AuroraNv2Ctl.h>
 
@@ -1243,6 +1244,13 @@ AcpiPlatformEntryPoint (
   EFI_STATUS  UsbAcpiStatus = AuraInstallUsbTables (AcpiTable);
   if (EFI_ERROR (UsbAcpiStatus) && (UsbAcpiStatus != EFI_NOT_FOUND)) {
     DEBUG ((DEBUG_ERROR, "Aura USB-C/USB4 ACPI: SSDT installation failed: %r\n", UsbAcpiStatus));
+  }
+
+  // Publish T8142 external DisplayPort (DPE0 / AURA8181) and DP/HDMI Audio
+  // (DPAU / AURA8183) SSDTs when dcpext/admac-dispext nodes are present in ADT.
+  EFI_STATUS  DcpExtStatus = AuraInstallDcpExtTables (AcpiTable);
+  if (EFI_ERROR (DcpExtStatus) && (DcpExtStatus != EFI_NOT_FOUND)) {
+    DEBUG ((DEBUG_ERROR, "Aura DcpExt/DpAudio ACPI: SSDT installation failed: %r\n", DcpExtStatus));
   }
 
   //

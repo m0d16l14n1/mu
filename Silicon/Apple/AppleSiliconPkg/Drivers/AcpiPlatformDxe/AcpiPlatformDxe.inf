@@ -44,6 +44,8 @@
   AuraJ813UnifiedDisplay.h
   AuraUsbAcpiPublisher.c
   AuraUsbAcpiPublisher.h
+  AuraDcpExtAcpiPublisher.c
+  AuraDcpExtAcpiPublisher.h
 
 [Packages]
   MdePkg/MdePkg.dec
