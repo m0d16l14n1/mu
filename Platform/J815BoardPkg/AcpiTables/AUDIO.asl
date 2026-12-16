@@ -26,14 +26,14 @@ DefinitionBlock ("AUDIO.aml", "SSDT", 0x02, "Apple", "J815AUD0", 0x00000001)
 
             Name (_CRS, ResourceTemplate ()
             {
-                // 0: AOP ASC + RTKit Mailbox (+0x8000)
+                // 0: AOP ASC (CPU_CONTROL) -- the T8142 detector
                 QWordMemory (ResourceConsumer, PosDecode, MinFixed, MaxFixed,
                     NonCacheable, ReadWrite, 0,
-                    0x0000000390600000, 0x000000039060BFFF, 0, 0x0000C000)
-                // 1: AOP SRAM
+                    0x0000000390600000, 0x0000000390603FFF, 0, 0x00004000)
+                // 1: AOP RTKit mailbox, ASC v4 (ASC + 0x8000)
                 QWordMemory (ResourceConsumer, PosDecode, MinFixed, MaxFixed,
                     NonCacheable, ReadWrite, 0,
-                    0x0000000390C00000, 0x0000000390DDFFFF, 0, 0x001E0000)
+                    0x0000000390608000, 0x000000039060BFFF, 0, 0x00004000)
                 // 2: AOP Setup Port Mailbox (aop-exclave-mailbox, SID 1)
                 QWordMemory (ResourceConsumer, PosDecode, MinFixed, MaxFixed,
                     NonCacheable, ReadWrite, 0,
