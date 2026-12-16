@@ -33,7 +33,11 @@ failure modes it can expose; U1-U10 are in Docs/j813-unified-display-marker.md):
   F10 a malformed marker, wrong value, or wrong chip-id admits CPUF;
   F11 the neighbouring withhold branch (N1/MTP/G17/display) regresses;
   F12 the DSDT USB-policy replacement leaks or double-frees, or its failure
-      path frees the table twice before aborting.
+      path frees the table twice before aborting;
+  F13 the FADT gains LOW_POWER_S0_IDLE_CAPABLE without both aura markers
+      (s0ix-v1 == 1 and psci-suspend-v1 == 1), or a malformed marker sets it;
+  F14 both markers are set and the installed FADT lacks the flag, or the
+      flag is set after the checksum (bad checksum).
 Harness-side failure modes, checked here too: the loop text cannot be found
 (markers drifted), the extracted loop no longer calls the admission function,
 the ReadSection model is not PI-conformant (it follows FwVolReadSection: a
@@ -65,6 +69,9 @@ BASELINE = '8b7b45dd78b8f7ef8b773154417d9836e7127299'
 # Boot 147's AURA8170 ranges 3-8 (Windows' allocated resources, GPU.asl order).
 REGIONS = [(0x103fff30000, 0x4000), (0x103fffb8000, 0x4000), (0x103fff38000, 0x80000),
            (0x103fff34000, 0x4000), (0x1000249c000, 0x134000), (0x100025d0000, 0x130000)]
+FADT_LENGTH = 276                            # ACPI 6.3 FADT
+FADT_FLAGS = 112
+S0IX_BIT = 1 << 21
 OVER_16MIB = (0x10400000000, 0x2000000)      # outside RAM and the other regions
 IN_RAM = (0x10100000000, 0x80000)
 
@@ -97,7 +104,7 @@ def compile_asl(out):
 def fixture(aml):
     """Signatures, OEM table IDs and order of the J813 device-table file."""
     rows = [('DBG2', table('DBG2', b'APPLEEFI', b'\x00' * 8)),
-            ('FACP', table('FACP', b'APPLEEFI', b'\x01' * 8)),
+            ('FACP', table('FACP', b'APPLEEFI', b'\x01' * 8 + b'\x00' * (FADT_LENGTH - 44))),
             ('CPUF', aml['CPUF']), ('DISP', aml['DISP']),
             ('DSDT', table('DSDT', b'J813\0\0\0\0', b'\x10\x05\\_SB_')),
             ('GPU', aml['GPU']), ('GPUF', aml['GPUF'])] + \
@@ -159,7 +166,14 @@ CASES = {
     'key-on/over-16MiB': (False, ['marker=1', 'unified=1', 'region=0:%#x:%#x' % OVER_16MIB], NO_GPU, 'on', 'U7 U8'),
     'key-off/over-16MiB': (False, ['marker=1', 'region=0:%#x:%#x' % OVER_16MIB], LEGACY, 'off', 'U1 U7'),
     'key-on/ram-overlap': (False, ['marker=1', 'unified=1', 'region=2:%#x:%#x' % IN_RAM], NO_GPU, 'on', 'U6 U8'),
+    's0ix-on': (False, ['marker=1', 's0ix=1', 'psci=1'], LEGACY, 'off', 'F14'),
+    's0ix-no-psci': (False, ['marker=1', 's0ix=1'], LEGACY, 'off', 'F13'),
+    's0ix-psci-only': (False, ['marker=1', 'psci=1'], LEGACY, 'off', 'F13'),
+    's0ix-zero': (False, ['marker=1', 's0ix=0', 'psci=1'], LEGACY, 'off', 'F13'),
+    's0ix-two': (False, ['marker=1', 's0ix=2', 'psci=1'], LEGACY, 'off', 'F13'),
+    's0ix-short': (False, ['marker=1', 's0ix=short', 'psci=1'], LEGACY, 'off', 'F13'),
 }
+S0IX_ON = {'s0ix-on'}
 KEY_OFF = ['marker-present', 'marker-absent']   # boot 147 shape, cpufreq on and off
 
 
@@ -222,7 +236,14 @@ def extract(source):
     assert 'PcdDeviceAcpiTableStorageFile' in loop and 'AppleCpuFreqTableAdmitted' in loop
     assert 'AppleG17GpuTableAdmitted' in loop and 'AppleJ813DisplayTableAdmitted' in loop
     helpers = []
-    for name in ('AppleCpuFreqTableAdmitted', 'AppleMtpTableAdmitted', 'AppleAcpiPlatformChecksum'):
+    names = ['AppleCpuFreqTableAdmitted', 'AppleMtpTableAdmitted', 'AppleAcpiPlatformChecksum']
+    if '\nAppleApplyS0ixPolicy (\n' in source:
+        # Every install loop must set the flag before it checksums the table.
+        call = 'AppleApplyS0ixPolicy ((EFI_ACPI_DESCRIPTION_HEADER *)CurrentTable);'
+        assert source.count(call) == source.count('AppleAcpiPlatformChecksum ((UINT8 *)CurrentTable'), 's0ix calls'
+        assert loop.index(call) < loop.index('AppleAcpiPlatformChecksum ((UINT8 *)CurrentTable'), 's0ix order'
+        names += ['AppleAuraChosenFlag', 'AppleApplyS0ixPolicy']
+    for name in names:
         head = source.index(f'\n{name} (\n') + 1
         while True:
             prev = source.rindex('\n', 0, head - 1) + 1
@@ -307,6 +328,10 @@ def run_case(binary, out, label, name, rows, unified_aware):
             t = patch(t, regions)
         if lab == 'DSDT' and 'usb=replace' in flags:
             t = t[:-1] + bytes([t[-1] ^ 0xff])
+        if lab == 'FACP' and name in S0IX_ON:
+            raw = bytearray(t)
+            struct.pack_into('<I', raw, FADT_FLAGS, struct.unpack_from('<I', raw, FADT_FLAGS)[0] | S0IX_BIT)
+            t = bytes(raw)
         want.append(t)
     for t in installed:
         if sum(t) & 0xff:
@@ -327,6 +352,14 @@ def run_case(binary, out, label, name, rows, unified_aware):
     reads = 5 if name == 'usb-fail' else len(rows) + 1
     if got['read_calls'] != reads:
         problems.append(f'{got["read_calls"]} ReadSection calls, expected {reads}')
+    if name.startswith('s0ix-'):
+        s0ix_logs = [t for _, t in got['log'] if 'Aura S0ix' in t]
+        want_logs = 1 if name in S0IX_ON or name == 's0ix-no-psci' else 0
+        if len(s0ix_logs) != want_logs:
+            problems.append(f'{len(s0ix_logs)} S0ix log line(s), expected {want_logs}')
+        if any('Missing DeviceTree prop: aura,windows-s0ix' in t or
+               'Missing DeviceTree prop: aura,windows-psci' in t for _, t in got['log']):
+            problems.append('an absent S0ix marker printed a Missing DeviceTree warning')
     if unified_aware:
         log = got['log']
         unified_warn = [t for lvl, t in log if lvl & 0x2 and 'unified' in t]
@@ -366,7 +399,7 @@ def main():
                                    'GCD map, N1 admission, USB policy rewrite',
                'verbatim_from_source': ['device-table loop of AcpiPlatformEntryPoint',
                                         'AppleCpuFreqTableAdmitted', 'AppleMtpTableAdmitted',
-                                        'AppleAcpiPlatformChecksum'] + list(UNITS.values()),
+                                        'AppleAcpiPlatformChecksum', 'AppleApplyS0ixPolicy'] + list(UNITS.values()),
                'fixture': {lab: hashlib.sha256(t).hexdigest() for lab, t in rows},
                'sources': {}, 'runs': {}}
     for name in [SOURCE] + [DXE / n for n in UNITS.values()] + [HOST, HOST_H,

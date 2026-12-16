@@ -392,6 +392,71 @@ AppleAcpiTrimMadtToAdt (
 //   return EFI_UNSUPPORTED;
 // }
 
+//
+// Modern Standby (S0 low-power idle) on aura's Windows boot.  Board FADTs
+// leave LOW_POWER_S0_IDLE_CAPABLE clear.  aura publishes
+// /chosen/aura,windows-s0ix-v1 = 1 only when its boot config asks for it
+// (winsleep=1), and /chosen/aura,windows-psci-suspend-v1 = 1 when it
+// implements PSCI CPU_SUSPEND, which the board's _LPI states (and so
+// Windows' idle path under Modern Standby) depend on.  With both, set the
+// flag in whichever FADT is being installed; without them the FADT is left
+// exactly as built.  Callers run this before the table is checksummed.
+//
+STATIC
+BOOLEAN
+AppleAuraChosenFlag (
+  IN dt_node_t    *Chosen,
+  IN CONST CHAR8  *Name
+  )
+{
+  CONST VOID  *Property;
+  UINTN       Length = 0;
+  UINT32      Value;
+
+  // dt_prop, not dt_get_prop: an absent marker is the normal default and
+  // must not print a missing-property warning.
+  Property = (Chosen != NULL) ? dt_prop (Chosen, Name, &Length) : NULL;
+  if ((Property == NULL) || (Length != sizeof (Value))) {
+    return FALSE;
+  }
+
+  CopyMem (&Value, Property, sizeof (Value));
+  return (BOOLEAN)(Value == 1);
+}
+
+STATIC
+VOID
+AppleApplyS0ixPolicy (
+  IN OUT EFI_ACPI_DESCRIPTION_HEADER  *Header
+  )
+{
+  EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE  *Fadt;
+  dt_node_t                                  *Chosen;
+
+  if (Header->Signature != EFI_ACPI_1_0_FIXED_ACPI_DESCRIPTION_TABLE_SIGNATURE) {
+    return;
+  }
+
+  Chosen = dt_get ("/chosen");
+  if (!AppleAuraChosenFlag (Chosen, "aura,windows-s0ix-v1")) {
+    return;
+  }
+
+  if (!AppleAuraChosenFlag (Chosen, "aura,windows-psci-suspend-v1")) {
+    DEBUG ((DEBUG_WARN, "Aura S0ix: requested without PSCI CPU_SUSPEND; FADT left as built\n"));
+    return;
+  }
+
+  if (Header->Length < OFFSET_OF (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE, Flags) + sizeof (UINT32)) {
+    DEBUG ((DEBUG_ERROR, "Aura S0ix: FADT too short (%u); flag not set\n", Header->Length));
+    return;
+  }
+
+  Fadt         = (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE *)Header;
+  Fadt->Flags |= EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE;
+  DEBUG ((DEBUG_INIT | DEBUG_INFO, "Aura S0ix: FADT LOW_POWER_S0_IDLE_CAPABLE set (flags 0x%08x)\n", Fadt->Flags));
+}
+
 STATIC
 EFI_STATUS
 AppleApplyUsbDisabledPolicy (
@@ -853,6 +918,7 @@ AcpiPlatformEntryPoint (
         return EFI_ABORTED;
       }
       TableSize = ((EFI_ACPI_DESCRIPTION_HEADER *)CurrentTable)->Length;
+      AppleApplyS0ixPolicy ((EFI_ACPI_DESCRIPTION_HEADER *)CurrentTable);
 
       //
       // Checksum ACPI table
@@ -963,6 +1029,8 @@ AcpiPlatformEntryPoint (
         }
       }
 
+      AppleApplyS0ixPolicy ((EFI_ACPI_DESCRIPTION_HEADER *)CurrentTable);
+
       //
       // Checksum ACPI table
       //
@@ -1028,6 +1096,8 @@ AcpiPlatformEntryPoint (
 
       TableSize = ((EFI_ACPI_DESCRIPTION_HEADER *)CurrentTable)->Length;
       ASSERT (Size >= TableSize);
+
+      AppleApplyS0ixPolicy ((EFI_ACPI_DESCRIPTION_HEADER *)CurrentTable);
 
       //
       // Checksum ACPI table
@@ -1119,6 +1189,8 @@ AcpiPlatformEntryPoint (
 
       TableSize = ((EFI_ACPI_DESCRIPTION_HEADER *)CurrentTable)->Length;
       ASSERT (Size >= TableSize);
+
+      AppleApplyS0ixPolicy ((EFI_ACPI_DESCRIPTION_HEADER *)CurrentTable);
 
       //
       // Checksum ACPI table

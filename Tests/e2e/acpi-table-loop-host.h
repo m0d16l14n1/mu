@@ -149,6 +149,13 @@ typedef struct {
   UINT32 CreatorId;
   UINT32 CreatorRevision;
 } EFI_ACPI_DESCRIPTION_HEADER;
+/* Header plus the fields up to Flags (offset 112), as ACPI 6.3 lays them out. */
+typedef struct {
+  EFI_ACPI_DESCRIPTION_HEADER  Header;
+  UINT8                        Fields[112 - sizeof (EFI_ACPI_DESCRIPTION_HEADER)];
+  UINT32                       Flags;
+} EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE;
+#define EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE  (1u << 21)
 #pragma pack()
 
 /* The admission helpers outside AcpiPlatform.c, compiled from the revision

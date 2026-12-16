@@ -15,8 +15,8 @@
  *   FreePool         a double free or a write into freed pool is observed and
  *                    reported instead of corrupting the harness.
  *   InstallAcpiTable copies the table, as AcpiTableDxe does.
- *   ADT              /chosen (cpufreq and unified markers, chip-id, board-id,
- *                    MTP policy), /arm-io/sgx regions, /arm-io/dcp, /disp0.
+ *   ADT              /chosen (cpufreq, unified, S0ix and PSCI-suspend markers,
+ *                    chip-id, board-id, MTP policy), /arm-io/sgx regions, /arm-io/dcp, /disp0.
  *                    Missing properties print the "Missing DeviceTree prop"
  *                    warning dt_get_prop prints.
  *   GCD map          one system-memory range (boot 147's UEFI RAM), or with
@@ -399,6 +399,10 @@ static UINT64      UnifiedLong = 1;
 static bool        DcpPresent = true, Disp0Present = true;
 static char        RejectOemTableId[9];
 static const char  *UsbPolicy = "none";
+static const char  *S0ixMode = "absent";       /* absent | 1 | 0 | short */
+static bool        PsciSuspend;
+static UINT32      S0ixValue, PsciValue = 1;
+static UINT16      S0ixShort = 1;
 static const char  *SgxNames[6] = { "gfx-handoff", "gpu-region", "gfx-shared-region",
                                     "gfx-shared-l2-region", "gfx-data", "gfx1-data" };
 /* Boot 147's AURA8170 ranges 3-8 as Windows listed them (GPU.asl order). */
@@ -420,6 +424,22 @@ dt_get (const char *Name)
 void *
 dt_prop (dt_node_t *Node, const char *Key, size_t *Length)
 {
+  if ((Node == &ChosenNode) && (strcmp (Key, "aura,windows-psci-suspend-v1") == 0)) {
+    *Length = sizeof (PsciValue);
+    return PsciSuspend ? &PsciValue : NULL;
+  }
+  if ((Node == &ChosenNode) && (strcmp (Key, "aura,windows-s0ix-v1") == 0)) {
+    if (strcmp (S0ixMode, "absent") == 0) {
+      return NULL;
+    }
+    if (strcmp (S0ixMode, "short") == 0) {
+      *Length = sizeof (S0ixShort);
+      return &S0ixShort;
+    }
+    S0ixValue = (UINT32)strtoul (S0ixMode, NULL, 0);
+    *Length   = sizeof (S0ixValue);
+    return &S0ixValue;
+  }
   if ((Node != &ChosenNode) || (strcmp (Key, "aura,windows-unified-display-v1") != 0)) {
     return NULL;
   }
@@ -625,7 +645,7 @@ main (int Argc, char **Argv)
       fread (&Count, 4, 1, File) != 1 || Count > MAX_RECORDS)
   {
     fprintf (stderr, "usage: %s TABLES [marker=1|0|absent|short] [chip=N] [board=N] [reject=OEMTABLE] "
-                     "[mtp=N] [usb=none|replace|fail] [unified=absent|1|0|2|short|long] [gate=0|1] "
+                     "[mtp=N] [usb=none|replace|fail] [s0ix=absent|1|0|short] [psci=1] [unified=absent|1|0|2|short|long] [gate=0|1] "
                      "[dcp=0] [disp0=0] [region=I:BASE:SIZE] [pool=0|1] [gcd=FILE] [hobs=FILE]\n", Argv[0]);
     return 2;
   }
@@ -646,6 +666,8 @@ main (int Argc, char **Argv)
     else if (!strncmp (Arg, "reject=", 7)) snprintf (RejectOemTableId, sizeof (RejectOemTableId), "%-8.8s", Arg + 7);
     else if (!strncmp (Arg, "mtp=", 4)) { MtpPolicyPresent = true; MtpDisabled = (UINT32)strtoul (Arg + 4, NULL, 0); }
     else if (!strncmp (Arg, "usb=", 4)) UsbPolicy = Arg + 4;
+    else if (!strncmp (Arg, "s0ix=", 5)) S0ixMode = Arg + 5;
+    else if (!strcmp (Arg, "psci=1")) PsciSuspend = true;
     else if (!strncmp (Arg, "unified=", 8)) UnifiedMode = Arg + 8;
     else if (!strncmp (Arg, "gate=", 5)) HostPcd_PcdAppleJ813UnifiedDisplay = Arg[5] == '1';
     else if (!strcmp (Arg, "dcp=0")) DcpPresent = false;
