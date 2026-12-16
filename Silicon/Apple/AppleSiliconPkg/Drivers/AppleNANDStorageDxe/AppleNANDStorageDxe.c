@@ -1726,6 +1726,58 @@ AnsFat32VolumeLabelMatches (
   return FALSE;
 }
 
+/**
+  TRUE when aura asked for Windows hibernation writes on this boot:
+  /chosen/aura,windows-hiber-write-v1 is a 4-byte 1. aura publishes it only
+  for its opt-in winhib=1 boot. Read with dt_prop so that its absence (the
+  default) prints nothing.
+**/
+STATIC
+BOOLEAN
+AnsHiberWriteRequested (
+  VOID
+  )
+{
+#if defined (APPLE_ANS_QEMU_TEST)
+  return FALSE;
+#else
+  dt_node_t   *Chosen;
+  CONST VOID  *Property;
+  UINTN       Length = 0;
+  UINT32      Value;
+
+  Chosen   = dt_get ("/chosen");
+  Property = (Chosen != NULL) ? dt_prop (Chosen, "aura,windows-hiber-write-v1", &Length) : NULL;
+  if ((Property == NULL) || (Length != sizeof (Value))) {
+    return FALSE;
+  }
+
+  CopyMem (&Value, Property, sizeof (Value));
+  return (BOOLEAN)(Value == 1);
+#endif
+}
+
+/**
+  TRUE when Buf (a partition's first block) is an NTFS boot sector: 55 AA,
+  the "NTFS    " OEM ID at offset 3, and a power-of-two sector size of 512 to
+  4096 bytes at offset 11.
+**/
+STATIC
+BOOLEAN
+AnsIsNtfsBootSector (
+  IN CONST UINT8  *Buf
+  )
+{
+  UINT16  BytesPerSector = (UINT16)(Buf[11] | (Buf[12] << 8));
+
+  return (BOOLEAN)((Buf[510] == 0x55) &&
+                   (Buf[511] == 0xAA) &&
+                   (CompareMem (&Buf[3], "NTFS    ", 8) == 0) &&
+                   (BytesPerSector >= 512u) &&
+                   (BytesPerSector <= 4096u) &&
+                   ((BytesPerSector & (BytesPerSector - 1u)) == 0u));
+}
+
 STATIC VOID
 AnsScanEspWriteRanges (
   IN OUT APPLE_ANS_DEVICE  *Device
@@ -1804,6 +1856,9 @@ AnsScanEspWriteRanges (
     };
     CHAR8   DataLabel[ANS_FAT_LABEL_LEN];
     BOOLEAN DataWrites  = AnsFat32DataWriteLabel (DataLabel);
+    BOOLEAN HiberWrites = AnsHiberWriteRequested ();
+    UINTN   HiberCount  = 0;
+    UINTN   HiberIndex  = 0;
     UINT32  NumEntries  = Hdr->NumberOfPartitionEntries;
     UINT32  EntrySize   = Hdr->SizeOfPartitionEntry;
     UINT64  FirstUsable = Hdr->FirstUsableLBA;
@@ -1841,6 +1896,22 @@ AnsScanEspWriteRanges (
         }
       }
 
+      //
+      // Windows hibernation (opt-in): winresume marks hiberfil.sys consumed
+      // through this Block I/O. Note each NTFS basic-data volume here; one is
+      // admitted after the scan only if it is the only one.
+      //
+      if (!AllowWrite &&
+          HiberWrites &&
+          CompareGuid (&Entry->PartitionTypeGUID, &MsBasicDataGuid) &&
+          (ntasi_ans_block_read (&Device->BlockDevice, Entry->StartingLBA, 1ULL, BlockBuf, BlockSize) == 0) &&
+          AnsIsNtfsBootSector (BlockBuf))
+      {
+        HiberCount++;
+        HiberIndex = Index;
+        continue;
+      }
+
       if (!AllowWrite) {
         continue;
       }
@@ -1862,6 +1933,34 @@ AnsScanEspWriteRanges (
           DEBUG_INFO,
           "AppleANS: ESP write allowlist #%u: LBA [0x%Lx..0x%Lx]\n",
           (UINT32)Device->EspWriteRangeCount,
+          (UINT64)Entry->StartingLBA,
+          (UINT64)Entry->EndingLBA
+          ));
+      }
+    }
+
+    if (HiberWrites) {
+      CONST EFI_PARTITION_ENTRY  *Entry = (CONST EFI_PARTITION_ENTRY *)(EntryBuf + HiberIndex * EntrySize);
+
+      if (HiberCount != 1u) {
+        DEBUG ((
+          DEBUG_WARN,
+          "AppleANS: hibernation writes requested but %u NTFS data volumes found (need exactly 1); not writable\n",
+          (UINT32)HiberCount
+          ));
+      } else if (AnsGptEntryOverlapsAnother (EntryBuf, EntrySize, NumEntries, HiberIndex)) {
+        DEBUG ((DEBUG_WARN, "AppleANS: NTFS volume overlaps another GPT entry; hibernation writes stay blocked\n"));
+      } else if (Device->EspWriteRangeCount >= ARRAY_SIZE (Device->EspWriteStartLba)) {
+        DEBUG ((DEBUG_WARN, "AppleANS: no free write range for the NTFS volume; hibernation writes stay blocked\n"));
+      } else {
+        Device->EspWriteStartLba[Device->EspWriteRangeCount] = Entry->StartingLBA;
+        Device->EspWriteEndLba[Device->EspWriteRangeCount]   = Entry->EndingLBA;
+        Device->EspWriteRangeCount++;
+        DEBUG ((
+          DEBUG_WARN,
+          "AppleANS: hibernation write allowlist #%u (aura winhib): NTFS partition %u LBA [0x%Lx..0x%Lx]\n",
+          (UINT32)Device->EspWriteRangeCount,
+          (UINT32)(HiberIndex + 1),
           (UINT64)Entry->StartingLBA,
           (UINT64)Entry->EndingLBA
           ));
