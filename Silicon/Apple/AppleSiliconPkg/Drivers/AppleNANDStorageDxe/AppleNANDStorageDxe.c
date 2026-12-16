@@ -1943,20 +1943,20 @@ AnsScanEspWriteRanges (
       CONST EFI_PARTITION_ENTRY  *Entry = (CONST EFI_PARTITION_ENTRY *)(EntryBuf + HiberIndex * EntrySize);
 
       if (HiberCount != 1u) {
-        DEBUG ((
+        ANS_DEBUG ((
           DEBUG_WARN,
           "AppleANS: hibernation writes requested but %u NTFS data volumes found (need exactly 1); not writable\n",
           (UINT32)HiberCount
           ));
       } else if (AnsGptEntryOverlapsAnother (EntryBuf, EntrySize, NumEntries, HiberIndex)) {
-        DEBUG ((DEBUG_WARN, "AppleANS: NTFS volume overlaps another GPT entry; hibernation writes stay blocked\n"));
+        ANS_DEBUG ((DEBUG_WARN, "AppleANS: NTFS volume overlaps another GPT entry; hibernation writes stay blocked\n"));
       } else if (Device->EspWriteRangeCount >= ARRAY_SIZE (Device->EspWriteStartLba)) {
-        DEBUG ((DEBUG_WARN, "AppleANS: no free write range for the NTFS volume; hibernation writes stay blocked\n"));
+        ANS_DEBUG ((DEBUG_WARN, "AppleANS: no free write range for the NTFS volume; hibernation writes stay blocked\n"));
       } else {
         Device->EspWriteStartLba[Device->EspWriteRangeCount] = Entry->StartingLBA;
         Device->EspWriteEndLba[Device->EspWriteRangeCount]   = Entry->EndingLBA;
         Device->EspWriteRangeCount++;
-        DEBUG ((
+        ANS_DEBUG ((
           DEBUG_WARN,
           "AppleANS: hibernation write allowlist #%u (aura winhib): NTFS partition %u LBA [0x%Lx..0x%Lx]\n",
           (UINT32)Device->EspWriteRangeCount,
