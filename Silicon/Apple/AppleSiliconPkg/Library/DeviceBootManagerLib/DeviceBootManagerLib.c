@@ -2478,8 +2478,7 @@ AuroraClearInstalledFadtS0Idle (
   EFI_ACPI_TABLE_VERSION                     Version;
   UINTN                                      TableKey  = 0;
   UINTN                                      Index;
-  EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE  *Copy;
-  UINTN                                      NewKey    = 0;
+  EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE  *Fadt;
 
   if ((AcpiTable == NULL) || (AcpiSdt == NULL)) {
     return;
@@ -2501,28 +2500,18 @@ AuroraClearInstalledFadtS0Idle (
     return;
   }
 
-  Copy = (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE *)AllocateCopyPool (TableHdr->Length, TableHdr);
-  if (Copy == NULL) {
-    return;
-  }
-
-  if ((Copy->Flags & EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE) != 0u) {
-    UINT32 OrigLen = TableHdr->Length;
-    Copy->Flags           &= ~EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE;
-    Copy->Header.Checksum  = 0u;
-    Status = AcpiTable->UninstallAcpiTable (AcpiTable, TableKey);
-    if (!EFI_ERROR (Status)) {
-      Status = AcpiTable->InstallAcpiTable (AcpiTable, Copy, OrigLen, &NewKey);
-    }
+  /* Patch in place to avoid EfiACPIReclaimMemory churn before OS launch (S4). */
+  Fadt = (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE *)TableHdr;
+  if ((Fadt->Flags & EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE) != 0u) {
+    Fadt->Flags           &= ~EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE;
+    Fadt->Header.Checksum  = 0u;
+    Fadt->Header.Checksum  = CalculateCheckSum8 ((CONST UINT8 *)Fadt, Fadt->Header.Length);
     DEBUG ((
       DEBUG_ERROR,
-      "[Bds] AuroraBios SleepMode -> cleared FADT LOW_POWER_S0_IDLE_CAPABLE (flags=0x%08x, %r)\n",
-      Copy->Flags,
-      Status
+      "[Bds] AuroraBios SleepMode -> cleared FADT LOW_POWER_S0_IDLE_CAPABLE in place (flags=0x%08x)\n",
+      Fadt->Flags
       ));
   }
-
-  FreePool (Copy);
 }
 
 STATIC

@@ -101,12 +101,12 @@
             1,  // Flags (Enabled)
             0,  // Arch Context Flags (retention)
             0,  // Residency Counter Frequency
-            1,  // Parent node can be in any state
+            0,  // No parent _LPI (CLU0/CLU1 do not publish _LPI)
             ResourceTemplate () {
                 Register (FFixedHW,
                 0x20,               // Bit Width
                 0x00,               // Bit Offset
-                0x00010000,         // PSCI CPU_SUSPEND standby retention
+                0x00000000,         // PSCI CPU_SUSPEND standby retention (StateType=0)
                 0x03,               // Access Size (DWord)
                 )
             },

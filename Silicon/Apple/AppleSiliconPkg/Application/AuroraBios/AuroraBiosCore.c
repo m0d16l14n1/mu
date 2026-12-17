@@ -1177,6 +1177,7 @@ ActivateControl (
     case CTRL_UTIL_DEFAULTS:
     case CTRL_BTN_LOAD_DEFAULTS:
       AuroraBiosConfigSetDefaults (&State->Config);
+      State->Config.GpuLocalPoolEnable = State->Info.GpuPoolActive ? 1u : 0u;
       State->PendingAction    = AURORA_ACTION_SET_KBD_BACKLIGHT;
       State->PendingActionArg = AuroraBiosKblLevelToPwm (State->Config.KbdBacklightLevel);
       AuroraBiosSetStatus (State, "Loaded Optimized Defaults (F10 to Save & Exit)", GetTheme (State)->Amber);
