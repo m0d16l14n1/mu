@@ -112,13 +112,14 @@ TestConfigAndUi (
   assert (Cfg.Version == AURORA_BIOS_CONFIG_VERSION);
   assert (AuroraBiosConfigValidate (&Cfg));
   assert (Cfg.CsmFullHeightScale == 1u);
-  // Verify v8 -> v9 in-place migration defaults CsmFullHeightScale=1 (ON)
+  // Verify v8 -> v10 and v9 -> v10 in-place migrations
   {
     AURORA_BIOS_CONFIG  V8 = Cfg;
     UINT32              V8Crc;
     UINT8               *Raw;
     V8.Version            = AURORA_BIOS_CONFIG_V8_VERSION;
     V8.CsmFullHeightScale = 0u;
+    V8.SleepMode          = AURORA_SLEEP_MODE_S2R;
     V8Crc                 = AuroraBiosCrc32 (&V8, AURORA_BIOS_CONFIG_V8_CRC_OFFSET);
     Raw                   = (UINT8 *)&V8 + AURORA_BIOS_CONFIG_V8_CRC_OFFSET;
     Raw[0] = (UINT8)(V8Crc & 0xFFu);
@@ -128,8 +129,29 @@ TestConfigAndUi (
     assert (AuroraBiosConfigMigrateV8InPlace (&V8, AURORA_BIOS_CONFIG_V8_SIZE, AuroraBiosCrc32));
     assert (V8.Version == AURORA_BIOS_CONFIG_VERSION);
     assert (V8.CsmFullHeightScale == 1u);
+    assert (V8.SleepMode == AURORA_SLEEP_MODE_AUTO);
     assert (AuroraBiosConfigValidate (&V8));
   }
+  {
+    AURORA_BIOS_CONFIG  V9 = Cfg;
+    UINT32              V9Crc;
+    UINT8               *Raw;
+    V9.Version            = AURORA_BIOS_CONFIG_V9_VERSION;
+    V9.CsmFullHeightScale = 0u;
+    V9.SleepMode          = AURORA_SLEEP_MODE_S2R_S4;
+    V9Crc                 = AuroraBiosCrc32 (&V9, AURORA_BIOS_CONFIG_V9_CRC_OFFSET);
+    Raw                   = (UINT8 *)&V9 + AURORA_BIOS_CONFIG_V9_CRC_OFFSET;
+    Raw[0] = (UINT8)(V9Crc & 0xFFu);
+    Raw[1] = (UINT8)((V9Crc >> 8) & 0xFFu);
+    Raw[2] = (UINT8)((V9Crc >> 16) & 0xFFu);
+    Raw[3] = (UINT8)((V9Crc >> 24) & 0xFFu);
+    assert (AuroraBiosConfigMigrateV8InPlace (&V9, AURORA_BIOS_CONFIG_V9_SIZE, AuroraBiosCrc32));
+    assert (V9.Version == AURORA_BIOS_CONFIG_VERSION);
+    assert (V9.CsmFullHeightScale == 0u);
+    assert (V9.SleepMode == AURORA_SLEEP_MODE_AUTO);
+    assert (AuroraBiosConfigValidate (&V9));
+  }
+  assert (Cfg.SleepMode == AURORA_SLEEP_MODE_AUTO);
   assert (Cfg.UiTheme == AURORA_THEME_AURORA);
   assert (Cfg.PcieResizableBar == 1u);
   assert (Cfg.TbtIommuMode == AURORA_TBT_IOMMU_IDENTITY);

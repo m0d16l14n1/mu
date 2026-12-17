@@ -342,6 +342,7 @@ enum {
   CTRL_SET_UI_THEME,
   CTRL_SET_TBT_IOMMU,
   CTRL_SET_PCIE_REBAR,
+  CTRL_SET_SLEEP_MODE,
 
   // Action Buttons
   CTRL_BTN_BOOT_UP = 200,
@@ -582,6 +583,7 @@ AuroraBiosConfigSetDefaults (
   Cfg->PcieResizableBar         = 1u;
   Cfg->TbtIommuMode             = AURORA_TBT_IOMMU_IDENTITY;
   Cfg->CsmFullHeightScale       = 1u;
+  Cfg->SleepMode                = AURORA_SLEEP_MODE_AUTO;
   AuroraBiosConfigFinalize (Cfg);
 }
 
@@ -643,7 +645,8 @@ AuroraBiosConfigValidate (
       Cfg->UiTheme >= AURORA_THEME_COUNT ||
       Cfg->PcieResizableBar > 1u ||
       Cfg->TbtIommuMode >= AURORA_TBT_IOMMU_COUNT ||
-      Cfg->CsmFullHeightScale > 1u) {
+      Cfg->CsmFullHeightScale > 1u ||
+      Cfg->SleepMode >= AURORA_SLEEP_MODE_COUNT) {
     return FALSE;
   }
   return TRUE;
@@ -692,6 +695,7 @@ AuroraBiosCountModified (
   if (A->PcieResizableBar != B->PcieResizableBar)         Count++;
   if (A->TbtIommuMode != B->TbtIommuMode)                 Count++;
   if (A->CsmFullHeightScale != B->CsmFullHeightScale)     Count++;
+  if (A->SleepMode != B->SleepMode)                       Count++;
   if (State->BootOrderDirty)                          Count++;
   return Count;
 }
@@ -1001,6 +1005,7 @@ AuroraBiosBuildLayout (
         AddCtrl (State, PaneX + 12, RowY + 6 * RowH, PaneW - 24, 34, AURORA_CTRL_TOGGLE, CTRL_SET_SPLASH_LOGO, 0);
         AddCtrl (State, PaneX + 12, RowY + 7 * RowH, PaneW - 24, 34, AURORA_CTRL_TOGGLE, CTRL_SET_VIRTUALIZATION, 0);
         AddCtrl (State, PaneX + 12, RowY + 8 * RowH, PaneW - 24, 34, AURORA_CTRL_CHOICE, CTRL_SET_UI_THEME, 0);
+        AddCtrl (State, PaneX + 12, RowY + 9 * RowH, PaneW - 24, 34, AURORA_CTRL_CHOICE, CTRL_SET_SLEEP_MODE, 0);
         break;
 
       case AURORA_TAB_SETTINGS: {
@@ -1508,6 +1513,23 @@ ActivateControl (
         T->AccentHi
         );
       return;
+
+    case CTRL_SET_SLEEP_MODE: {
+      UINT32  Step = (Dir < 0) ? (AURORA_SLEEP_MODE_COUNT - 1u) : 1u;
+      State->Config.SleepMode = (UINT8)((State->Config.SleepMode + Step) % AURORA_SLEEP_MODE_COUNT);
+      AuroraBiosSetStatus (
+        State,
+        (State->Config.SleepMode == AURORA_SLEEP_MODE_AUTO)     ? "Sleep Mode: Auto (follow Aura winsleep=/winhib= payload)" :
+        (State->Config.SleepMode == AURORA_SLEEP_MODE_DISABLED) ? "Sleep Mode: Disabled (no standby; FADT S0 idle cleared)" :
+        (State->Config.SleepMode == AURORA_SLEEP_MODE_S0IX)     ? "Sleep Mode: S0ix Modern Standby (clamp winsleep<=1)" :
+        (State->Config.SleepMode == AURORA_SLEEP_MODE_S0IX_S4)  ? "Sleep Mode: S0ix + S4 Hibernation (clamp winsleep<=1; enable S4 in Windows)" :
+        (State->Config.SleepMode == AURORA_SLEEP_MODE_S2R)      ? "Sleep Mode: S2R SoC Sleep (requires winsleep=5 payload)" :
+        (State->Config.SleepMode == AURORA_SLEEP_MODE_S2R_S4)   ? "Sleep Mode: S2R + S4 Hibernation (requires winsleep=5 + winhib=1)" :
+                                                                  "Sleep Mode: S4 Hibernation Only (FADT S0 idle cleared)",
+        T->AccentHi
+        );
+      return;
+    }
 
     case CTRL_BTN_LAUNCH_CSM:
       AuroraBiosConfigFinalize (&State->Config);
@@ -2599,6 +2621,7 @@ GetControlLabel (
     case CTRL_SET_UI_THEME:       return "BIOS Theme";
     case CTRL_SET_TBT_IOMMU:      return "Thunderbolt IOMMU";
     case CTRL_SET_PCIE_REBAR:     return "PCIe Resizable BAR";
+    case CTRL_SET_SLEEP_MODE:     return "Sleep Mode";
     default:                      return "";
   }
 }
@@ -2755,6 +2778,13 @@ GetControlValueStr (
     case CTRL_SET_PCIE_REBAR:
       BiosStrCpy (Out, OutSize, C->PcieResizableBar ? "Enabled" : "Disabled");
       return;
+    case CTRL_SET_SLEEP_MODE: {
+      static const char  *Modes[AURORA_SLEEP_MODE_COUNT] = {
+        "Auto", "Disabled", "S0ix", "S0ix + S4", "S2R", "S2R + S4", "S4 Only"
+      };
+      BiosStrCpy (Out, OutSize, Modes[(C->SleepMode < AURORA_SLEEP_MODE_COUNT) ? C->SleepMode : 0u]);
+      return;
+    }
     default:
       Out[0] = '\0';
       return;
@@ -2859,6 +2889,8 @@ GetItemHelpText (
       return "Configure Apple DART IOMMU for Thunderbolt/USB4 PCIe (apciec): DART Identity (4-level 1:1 DRAM map for stock eGPU drivers), Strict (fault-trapped translation), Bypass (legacy hardware bypass with identity fallback), or Disabled (block PCIe DMA).";
     case CTRL_SET_PCIE_REBAR:
       return "Enable PCIe Resizable BAR (Cap 0x0015) for UEFI PciBusDxe and Thunderbolt/USB4 eGPUs (negotiates up to the full 8 GiB 64-bit BAR window per port on Apple Silicon).";
+    case CTRL_SET_SLEEP_MODE:
+      return "Select mutually exclusive Windows ARM64 sleep policy: Auto (payload default), Disabled, S0ix (Modern Standby, SoC on), S0ix + S4, S2R (SoC sleep inside Modern Standby, needs winsleep=5), S2R + S4, or S4 Only. S0ix/S2R cannot exceed the Aura payload winsleep= cap.";
     case CTRL_BTN_LAUNCH_CSM:
       return "Save settings and immediately launch Aurora CSM to boot the selected x86/x64 media (ISO, USB, HDD, or PXE).";
     case CTRL_BTN_SAVE_EXIT:

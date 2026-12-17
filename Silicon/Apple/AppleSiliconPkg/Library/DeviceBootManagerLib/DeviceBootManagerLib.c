@@ -2461,6 +2461,180 @@ AuroraApplyPerformanceProfileAcpi (
   }
 }
 
+#define AURORA_STANDBY_CTL_MAGIC       0x4155524153544259ULL  // "AURASTBY"
+#define AURORA_STANDBY_CTL_LIMIT_MODE  9ULL
+#define AURORA_STANDBY_CTL_GET_CAPS    10ULL
+#define AURORA_STANDBY_CTL_VALID       (1ULL << 63)
+
+STATIC
+VOID
+AuroraClearInstalledFadtS0Idle (
+  IN EFI_ACPI_TABLE_PROTOCOL  *AcpiTable,
+  IN EFI_ACPI_SDT_PROTOCOL    *AcpiSdt
+  )
+{
+  EFI_STATUS                                 Status;
+  EFI_ACPI_SDT_HEADER                        *TableHdr = NULL;
+  EFI_ACPI_TABLE_VERSION                     Version;
+  UINTN                                      TableKey  = 0;
+  UINTN                                      Index;
+  EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE  *Copy;
+  UINTN                                      NewKey    = 0;
+
+  if ((AcpiTable == NULL) || (AcpiSdt == NULL)) {
+    return;
+  }
+
+  for (Index = 0; ; Index++) {
+    TableHdr = NULL;
+    TableKey = 0;
+    Status   = AcpiSdt->GetAcpiTable (Index, &TableHdr, &Version, &TableKey);
+    if (EFI_ERROR (Status)) {
+      return;
+    }
+    if ((TableHdr != NULL) && (TableHdr->Signature == SIGNATURE_32 ('F', 'A', 'C', 'P'))) {
+      break;
+    }
+  }
+
+  if (TableHdr->Length < OFFSET_OF (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE, Flags) + sizeof (UINT32)) {
+    return;
+  }
+
+  Copy = (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE *)AllocateCopyPool (TableHdr->Length, TableHdr);
+  if (Copy == NULL) {
+    return;
+  }
+
+  if ((Copy->Flags & EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE) != 0u) {
+    Copy->Flags           &= ~EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE;
+    Copy->Header.Checksum  = 0u;
+    Status = AcpiTable->UninstallAcpiTable (AcpiTable, TableKey);
+    if (!EFI_ERROR (Status)) {
+      Status = AcpiTable->InstallAcpiTable (AcpiTable, Copy, TableHdr->Length, &NewKey);
+    }
+    DEBUG ((
+      DEBUG_ERROR,
+      "[Bds] AuroraBios SleepMode -> cleared FADT LOW_POWER_S0_IDLE_CAPABLE (flags=0x%08x, %r)\n",
+      Copy->Flags,
+      Status
+      ));
+  }
+
+  FreePool (Copy);
+}
+
+STATIC
+VOID
+AuroraApplySleepPolicy (
+  IN CONST AURORA_BIOS_CONFIG  *Cfg,
+  IN EFI_ACPI_TABLE_PROTOCOL   *AcpiTable,
+  IN EFI_ACPI_SDT_PROTOCOL     *AcpiSdt
+  )
+{
+  ARM_HVC_ARGS  Call;
+  BOOLEAN       HaveCaps    = FALSE;
+  UINT32        PayloadMode = 0u;
+  BOOLEAN       HaveWinHib  = FALSE;
+  BOOLEAN       WantS0ix    = TRUE;
+  UINT64        LimitMode   = 5ULL;
+  BOOLEAN       DoLimit     = FALSE;
+  BOOLEAN       WantS2r     = FALSE;
+  BOOLEAN       WantS4      = FALSE;
+
+  if ((Cfg == NULL) || (Cfg->SleepMode == AURORA_SLEEP_MODE_AUTO) ||
+      (Cfg->SleepMode >= AURORA_SLEEP_MODE_COUNT))
+  {
+    return;
+  }
+
+  switch (Cfg->SleepMode) {
+    case AURORA_SLEEP_MODE_DISABLED:
+      WantS0ix  = FALSE;
+      DoLimit   = TRUE;
+      LimitMode = 0ULL;
+      break;
+    case AURORA_SLEEP_MODE_S0IX:
+      DoLimit   = TRUE;
+      LimitMode = 1ULL;
+      break;
+    case AURORA_SLEEP_MODE_S0IX_S4:
+      DoLimit   = TRUE;
+      LimitMode = 1ULL;
+      WantS4    = TRUE;
+      break;
+    case AURORA_SLEEP_MODE_S2R:
+      WantS2r   = TRUE;
+      break;
+    case AURORA_SLEEP_MODE_S2R_S4:
+      WantS2r   = TRUE;
+      WantS4    = TRUE;
+      break;
+    case AURORA_SLEEP_MODE_S4_ONLY:
+      WantS0ix  = FALSE;
+      DoLimit   = TRUE;
+      LimitMode = 0ULL;
+      WantS4    = TRUE;
+      break;
+    default:
+      return;
+  }
+
+  ZeroMem (&Call, sizeof (Call));
+  Call.Arg0 = AURORA_STANDBY_CTL_MAGIC;
+  Call.Arg1 = AURORA_STANDBY_CTL_GET_CAPS;
+  ArmCallHvc (&Call);
+  if ((Call.Arg0 & AURORA_STANDBY_CTL_VALID) != 0ULL) {
+    HaveCaps    = TRUE;
+    PayloadMode = (UINT32)((Call.Arg0 >> 8) & 0xFFULL);
+    HaveWinHib  = ((Call.Arg0 & (1ULL << 16)) != 0ULL);
+  }
+
+  if (!WantS0ix) {
+    AuroraClearInstalledFadtS0Idle (AcpiTable, AcpiSdt);
+  }
+
+  if (DoLimit) {
+    ZeroMem (&Call, sizeof (Call));
+    Call.Arg0 = AURORA_STANDBY_CTL_MAGIC;
+    Call.Arg1 = AURORA_STANDBY_CTL_LIMIT_MODE;
+    Call.Arg2 = LimitMode;
+    ArmCallHvc (&Call);
+    DEBUG ((
+      DEBUG_ERROR,
+      "[Bds] AuroraBios SleepMode=%u -> LIMIT_MODE(%lu) ret=0x%lx\n",
+      (UINT32)Cfg->SleepMode,
+      (UINT64)LimitMode,
+      (UINT64)Call.Arg0
+      ));
+  } else {
+    DEBUG ((
+      DEBUG_ERROR,
+      "[Bds] AuroraBios SleepMode=%u (caps=%u payload_winsleep=%u winhib=%u)\n",
+      (UINT32)Cfg->SleepMode,
+      HaveCaps ? 1u : 0u,
+      PayloadMode,
+      HaveWinHib ? 1u : 0u
+      ));
+  }
+
+  if (HaveCaps && WantS2r && (PayloadMode < 5u)) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "[Bds] AuroraBios SleepMode=%u wants S2R, but Aura payload has winsleep=%u (<5)\n",
+      (UINT32)Cfg->SleepMode,
+      PayloadMode
+      ));
+  }
+  if (HaveCaps && WantS4 && !HaveWinHib) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "[Bds] AuroraBios SleepMode=%u wants S4, but Aura payload has winhib=0\n",
+      (UINT32)Cfg->SleepMode
+      ));
+  }
+}
+
 STATIC
 VOID
 AuroraApplyHardwareAndAcpiPolicies (
@@ -2489,6 +2663,7 @@ AuroraApplyHardwareAndAcpiPolicies (
 
   AuroraSyncJ813GpuAndDisplayAcpi (&Cfg, AcpiTable, AcpiSdt);
   AuroraApplyPerformanceProfileAcpi (Cfg.PerformanceProfile, AcpiTable, AcpiSdt);
+  AuroraApplySleepPolicy (&Cfg, AcpiTable, AcpiSdt);
   (VOID)PcdSetBoolS (PcdPcieResizableBarSupport, Cfg.PcieResizableBar != 0u);
   {
     AURORA_USB4_POLICY_PROTOCOL  *Usb4Policy = NULL;

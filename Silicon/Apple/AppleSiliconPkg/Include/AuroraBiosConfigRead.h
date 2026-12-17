@@ -91,7 +91,8 @@ AuroraBiosConfigValidateStruct (
       (Cfg->UiTheme >= AURORA_THEME_COUNT) ||
       (Cfg->PcieResizableBar > 1u) ||
       (Cfg->TbtIommuMode >= AURORA_TBT_IOMMU_COUNT) ||
-      (Cfg->CsmFullHeightScale > 1u))
+      (Cfg->CsmFullHeightScale > 1u) ||
+      (Cfg->SleepMode >= AURORA_SLEEP_MODE_COUNT))
   {
     return FALSE;
   }

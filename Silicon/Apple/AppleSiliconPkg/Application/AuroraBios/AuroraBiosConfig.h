@@ -46,8 +46,9 @@ typedef bool      BOOLEAN;
 
 #define AURORA_BIOS_CONFIG_VAR_NAME  L"AuroraBiosConfig"
 #define AURORA_BIOS_CONFIG_ESP_PATH  L"\\EFI\\Aurora\\bios.cfg"
-#define AURORA_BIOS_CONFIG_MAGIC     0x41555242u  // 'AURB'
-#define AURORA_BIOS_CONFIG_VERSION   9u
+#define AURORA_BIOS_CONFIG_MAGIC      0x41555242u  // 'AURB'
+#define AURORA_BIOS_CONFIG_VERSION    10u
+#define AURORA_BIOS_CONFIG_V9_VERSION 9u
 #define AURORA_BIOS_CONFIG_V8_VERSION 8u
 
 // Aurora CSM UEFI Application FILE_GUID {9B4D7E21-5C3A-4F8B-A2D6-1E9F8C4A02C5}
@@ -128,6 +129,16 @@ typedef bool      BOOLEAN;
 #define AURORA_TBT_IOMMU_BYPASS      2u  // Hardware Bypass (Falls Back to Identity on M5)
 #define AURORA_TBT_IOMMU_DISABLED    3u  // Disabled (Block Thunderbolt PCIe DMA)
 #define AURORA_TBT_IOMMU_COUNT       4u
+
+// Sleep Policy Modes (v10; mutually exclusive in Windows ARM64 HW_REDUCED_ACPI)
+#define AURORA_SLEEP_MODE_AUTO       0u  // Follow Aura boot payload (winsleep= / winhib=)
+#define AURORA_SLEEP_MODE_DISABLED   1u  // No standby (clamp winsleep=0, clear FADT S0 idle)
+#define AURORA_SLEEP_MODE_S0IX       2u  // Modern Standby only (clamp winsleep<=1)
+#define AURORA_SLEEP_MODE_S0IX_S4    3u  // Modern Standby + S4 hibernation
+#define AURORA_SLEEP_MODE_S2R        4u  // Full SoC S2R (requires winsleep=5 payload)
+#define AURORA_SLEEP_MODE_S2R_S4     5u  // Full SoC S2R + S4 hibernation
+#define AURORA_SLEEP_MODE_S4_ONLY    6u  // S4 hibernation only (clamp winsleep=0, clear FADT S0 idle)
+#define AURORA_SLEEP_MODE_COUNT      7u
 
 // Map AURORA_BIOS_CONFIG.SerialDebugLevel (0..2) to EDK2 DEBUG_* bitmask.
 static inline UINT32
@@ -248,12 +259,16 @@ typedef struct {
   UINT8   TbtIommuMode;         // 0=DART Identity, 1=Strict, 2=Bypass, 3=Disabled
   // CSM Display Scaling preference (v9): 1=Aspect-Preserving Full-Height (default), 0=Centered 1x/2x
   UINT8   CsmFullHeightScale;
+  // Sleep Policy Mode (v10): AURORA_SLEEP_MODE_* (0=Auto)
+  UINT8   SleepMode;
   UINT32  Crc32;
 } AURORA_BIOS_CONFIG;
 #pragma pack(pop)
 
 #define AURORA_BIOS_CONFIG_V8_CRC_OFFSET  AURORA_OFFSET_OF (AURORA_BIOS_CONFIG, CsmFullHeightScale)
 #define AURORA_BIOS_CONFIG_V8_SIZE        (AURORA_BIOS_CONFIG_V8_CRC_OFFSET + sizeof (UINT32))
+#define AURORA_BIOS_CONFIG_V9_CRC_OFFSET  AURORA_OFFSET_OF (AURORA_BIOS_CONFIG, SleepMode)
+#define AURORA_BIOS_CONFIG_V9_SIZE        (AURORA_BIOS_CONFIG_V9_CRC_OFFSET + sizeof (UINT32))
 
 static inline BOOLEAN
 AuroraBiosConfigMigrateV8InPlace (
@@ -264,27 +279,39 @@ AuroraBiosConfigMigrateV8InPlace (
 {
   const UINT8  *Raw;
   UINT32       StoredCrc;
+  UINTN        CrcOffset;
+  BOOLEAN      FromV8;
 
-  if ((Cfg == NULL) || (CrcFn == NULL) || (ReadSize != AURORA_BIOS_CONFIG_V8_SIZE)) {
+  if ((Cfg == NULL) || (CrcFn == NULL) || (Cfg->Magic != AURORA_BIOS_CONFIG_MAGIC)) {
     return FALSE;
   }
-  if ((Cfg->Magic != AURORA_BIOS_CONFIG_MAGIC) || (Cfg->Version != AURORA_BIOS_CONFIG_V8_VERSION)) {
+
+  if ((ReadSize == AURORA_BIOS_CONFIG_V8_SIZE) && (Cfg->Version == AURORA_BIOS_CONFIG_V8_VERSION)) {
+    CrcOffset = AURORA_BIOS_CONFIG_V8_CRC_OFFSET;
+    FromV8    = TRUE;
+  } else if ((ReadSize == AURORA_BIOS_CONFIG_V9_SIZE) && (Cfg->Version == AURORA_BIOS_CONFIG_V9_VERSION)) {
+    CrcOffset = AURORA_BIOS_CONFIG_V9_CRC_OFFSET;
+    FromV8    = FALSE;
+  } else {
     return FALSE;
   }
 
-  Raw       = (const UINT8 *)Cfg + AURORA_BIOS_CONFIG_V8_CRC_OFFSET;
+  Raw       = (const UINT8 *)Cfg + CrcOffset;
   StoredCrc = ((UINT32)Raw[0]) |
               ((UINT32)Raw[1] << 8) |
               ((UINT32)Raw[2] << 16) |
               ((UINT32)Raw[3] << 24);
-  if (StoredCrc != CrcFn (Cfg, AURORA_BIOS_CONFIG_V8_CRC_OFFSET)) {
+  if (StoredCrc != CrcFn (Cfg, CrcOffset)) {
     return FALSE;
   }
 
-  Cfg->CsmFullHeightScale = 1u;  // Default ON for aspect-preserving full-height CSM display scaling
-  Cfg->Version            = AURORA_BIOS_CONFIG_VERSION;
-  Cfg->Crc32              = 0u;
-  Cfg->Crc32              = CrcFn (Cfg, AURORA_OFFSET_OF (AURORA_BIOS_CONFIG, Crc32));
+  if (FromV8) {
+    Cfg->CsmFullHeightScale = 1u;  // Default ON for aspect-preserving full-height CSM display scaling
+  }
+  Cfg->SleepMode = AURORA_SLEEP_MODE_AUTO;
+  Cfg->Version   = AURORA_BIOS_CONFIG_VERSION;
+  Cfg->Crc32     = 0u;
+  Cfg->Crc32     = CrcFn (Cfg, AURORA_OFFSET_OF (AURORA_BIOS_CONFIG, Crc32));
   return TRUE;
 }
 
