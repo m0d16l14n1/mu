@@ -2507,11 +2507,12 @@ AuroraClearInstalledFadtS0Idle (
   }
 
   if ((Copy->Flags & EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE) != 0u) {
+    UINT32 OrigLen = TableHdr->Length;
     Copy->Flags           &= ~EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE;
     Copy->Header.Checksum  = 0u;
     Status = AcpiTable->UninstallAcpiTable (AcpiTable, TableKey);
     if (!EFI_ERROR (Status)) {
-      Status = AcpiTable->InstallAcpiTable (AcpiTable, Copy, TableHdr->Length, &NewKey);
+      Status = AcpiTable->InstallAcpiTable (AcpiTable, Copy, OrigLen, &NewKey);
     }
     DEBUG ((
       DEBUG_ERROR,
