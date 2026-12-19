@@ -140,6 +140,17 @@ typedef bool      BOOLEAN;
 #define AURORA_SLEEP_MODE_S4_ONLY    6u  // S4 hibernation only (clamp winsleep=0, clear FADT S0 idle)
 #define AURORA_SLEEP_MODE_COUNT      7u
 
+// UEFI Secure Boot Modes & Key Store Profiles (mirrors AuraSecBootHandoff.h)
+#define AURORA_SECBOOT_MODE_DISABLED     0u
+#define AURORA_SECBOOT_MODE_AUDIT        1u
+#define AURORA_SECBOOT_MODE_ENFORCE      2u
+#define AURORA_SECBOOT_MODE_COUNT        3u
+
+#define AURORA_SECBOOT_PROFILE_NONE      0u
+#define AURORA_SECBOOT_PROFILE_MS_ONLY   1u
+#define AURORA_SECBOOT_PROFILE_MS_AND_3P 2u
+#define AURORA_SECBOOT_PROFILE_CUSTOM    3u
+
 // Map AURORA_BIOS_CONFIG.SerialDebugLevel (0..2) to EDK2 DEBUG_* bitmask.
 static inline UINT32
 AuroraBiosDebugLevelToMask (
@@ -163,14 +174,15 @@ typedef enum {
   AURORA_MODE_ADVANCED = 1
 } AURORA_BIOS_MODE;
 
-// Advanced Mode Sub-Tabs (Gigabyte-style: Tweaker | Settings | System Info. | Boot | Save & Exit)
+// Advanced Mode Sub-Tabs (Tweaker | Settings | Security | System Info. | Boot | Save & Exit)
 typedef enum {
   AURORA_TAB_TWEAKER   = 0,
   AURORA_TAB_SETTINGS  = 1,
-  AURORA_TAB_SYSINFO   = 2,
-  AURORA_TAB_BOOT      = 3,
-  AURORA_TAB_EXIT      = 4,
-  AURORA_TAB_COUNT     = 5
+  AURORA_TAB_SECURITY  = 2,
+  AURORA_TAB_SYSINFO   = 3,
+  AURORA_TAB_BOOT      = 4,
+  AURORA_TAB_EXIT      = 5,
+  AURORA_TAB_COUNT     = 6
 } AURORA_BIOS_TAB;
 
 // Actions requested by the core UI back to the UEFI host loop
@@ -186,7 +198,11 @@ typedef enum {
   AURORA_ACTION_SCAN_USB_HID,
   AURORA_ACTION_POWER_OFF,
   AURORA_ACTION_REORDER_BOOT,     // Reorder occurred in BootEntries[]
-  AURORA_ACTION_SET_KBD_BACKLIGHT // ActionArg = brightness 0..255
+  AURORA_ACTION_SET_KBD_BACKLIGHT,// ActionArg = brightness 0..255
+  AURORA_ACTION_SECBOOT_SET_MODE, // ActionArg = 0=Disabled, 1=Audit, 2=Enforce
+  AURORA_ACTION_SECBOOT_SET_PROFILE, // ActionArg = 1=MS Only, 2=MS + 3rd Party
+  AURORA_ACTION_SECBOOT_ENROLL_DEFAULTS,
+  AURORA_ACTION_SECBOOT_CLEAR_ALL_KEYS
 } AURORA_BIOS_ACTION;
 
 // Normalized keyboard input abstraction (MTP DockChannel + UEFI ConInEx + serial)
@@ -387,6 +403,23 @@ typedef struct {
   BOOLEAN ExternalGpuRebarActive;
   UINT32  ExternalGpuRebarMiB;
   char    ExternalGpuName[48];  // e.g. "AMD Radeon (1002:744C)" or "None Connected"
+  // UEFI Secure Boot & Apple SEP Measured Boot live telemetry
+  BOOLEAN SecureBootEnabled;
+  BOOLEAN SetupMode;
+  UINT8   SecureBootMode;       // 0=Disabled, 1=Audit, 2=Enforce
+  UINT8   KeyProfile;           // 0=None, 1=MS Only, 2=MS + 3rd Party, 3=Custom
+  UINT32  PkCount;
+  UINT32  KekCount;
+  UINT32  DbCount;
+  UINT32  DbxCount;
+  BOOLEAN AuraSecBootPresent;
+  UINT8   AuraPolicy;           // 0=Permissive, 1=Audit, 2=Enforce
+  UINT8   AuraState;            // 0=Unverified, 1=Verified, 2=Degraded, 3=Locked
+  UINT8   AuraFlavour;          // 0=Unknown, 1=Debug, 2=Dev, 3=Prod
+  BOOLEAN SepCsrPresent;
+  BOOLEAN SepCsrLocked;
+  UINT32  SepEventCount;
+  char    SepDigestPrefix[17];  // First 8 bytes of SEP CSR digest as 16 hex chars + NUL
 } AURORA_BIOS_TELEMETRY;
 
 // Interactive hit-testable UI control rectangle (in logical canvas coordinates)

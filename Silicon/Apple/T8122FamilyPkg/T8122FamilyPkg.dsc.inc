@@ -6,10 +6,10 @@
 #
 #   Covers: t8122
 #
-#   UNVERIFIED. Every address, core count and window below is what the device
-#   tree states; none of it has been read off this silicon by us, and no machine
-#   in this family has been booted. Treat a successful build as evidence that the
-#   package is self-consistent and nothing more.
+#   J613 (16GB) boots Windows 11 with these values. The other machines in this
+#   family (J433, J434, J504, J615) are UNVERIFIED: for them every value below is
+#   what the device tree states or what was read on J613. Treat a successful
+#   build as evidence that the package is self-consistent and nothing more.
 #
 # Copyright (c) 2026 Aurora Silicon
 # SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -17,13 +17,13 @@
 
 [PcdsPatchableInModule.common]
   #
-  # Patched from the FDT at runtime. DRAM base is 0x800000000 on this family --
-  # taken from the device tree's memory node, not inherited from a sibling SoC,
-  # because the base moved between generations and the two proven families
-  # disagree. Each platform defines T8122_SYSTEM_MEMORY_SIZE for its own
-  # configuration before including this file.
+  # Patched from the FDT at runtime. DRAM base is 0x10000000000 on this family,
+  # as on T6030/T6031: a public m1n1 boot log of a 16GB J613 reports
+  # phys_base 0x10001f74000. The device tree's memory@800000000 is a placeholder
+  # the loader fills in, not a measurement. Each platform defines
+  # T8122_SYSTEM_MEMORY_SIZE for its own configuration before including this file.
   #
-  gArmTokenSpaceGuid.PcdSystemMemoryBase|0x800000000
+  gArmTokenSpaceGuid.PcdSystemMemoryBase|0x10000000000
   gArmTokenSpaceGuid.PcdSystemMemorySize|$(T8122_SYSTEM_MEMORY_SIZE)
   gArmTokenSpaceGuid.PcdFdBaseAddress|0x0
   gArmTokenSpaceGuid.PcdFvBaseAddress|0x0
@@ -38,7 +38,7 @@
   #
   gArmTokenSpaceGuid.PcdArmArchTimerSecIntrNum|19
   gArmTokenSpaceGuid.PcdArmArchTimerIntrNum|17
-  gArmTokenSpaceGuid.PcdArmArchTimerHypIntrNum|20
+  gArmTokenSpaceGuid.PcdArmArchTimerHypIntrNum|26
   gArmTokenSpaceGuid.PcdArmArchTimerVirtIntrNum|18
   gAppleSiliconPkgTokenSpaceGuid.PcdAppleSartVersion|2
 
@@ -48,11 +48,11 @@
   # rather than merely wrong. DRAM + 0x220000000, the offset both proven
   # families use.
   #
-  # UNVERIFIED: these must match where m1n1 actually deposits the boot args and
-  # the ADT on this family. Inside DRAM is necessary, not sufficient.
+  # Used on a 16GB J613. The offset needs more than 8.5GB of DRAM (and the
+  # SEC stack below more than 12GB), so an 8GB M3 machine cannot use either.
   #
-  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer|0xA20000000
-  gAppleSiliconPkgTokenSpaceGuid.PcdAdtPointer|0xA20004000
+  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer|0x10220000000
+  gAppleSiliconPkgTokenSpaceGuid.PcdAdtPointer|0x10220004000
   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosCpuIdentifier|"T8122"
   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosCpuModel|"Apple M3"
 
@@ -69,7 +69,7 @@
   #
   # SEC phase stack, DRAM + 12GB, matching both proven families.
   #
-  gAppleSiliconPkgTokenSpaceGuid.PcdSecPhaseStackBase|0xB00000000
+  gAppleSiliconPkgTokenSpaceGuid.PcdSecPhaseStackBase|0x10300000000
 
   gAppleSiliconPkgTokenSpaceGuid.PcdCoreCount|8|UINT32|0x00004406
   gAppleSiliconPkgTokenSpaceGuid.PcdClusterCount|2|UINT32|0x00004407

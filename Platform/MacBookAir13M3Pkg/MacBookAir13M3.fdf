@@ -107,7 +107,7 @@ FvNameGuid         = 02e6c12f-69f7-4626-b5de-e3cfd6c0dc56
   # See AppleSiliconPkg/AppleSiliconFvMain.fdf.inc.
   #
   DEFINE PLATFORM_PKG = MacBookAir13M3Pkg
-  DEFINE PLATFORM_BOARD_PKG = GenericBoardPkg
+  DEFINE PLATFORM_BOARD_PKG = J613BoardPkg
   DEFINE PLATFORM_FAMILY_PKG = MacBookAirFamilyPkg
   DEFINE PLATFORM_SOC_PKG = T8122FamilyPkg
   DEFINE PLATFORM_NAND_SLOT = LATE

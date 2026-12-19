@@ -1091,9 +1091,19 @@ MtpLoadTrackpadFirmware (
   if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles)) &&
       (Handles != NULL))
   {
+    BOOLEAN      IsJ514s = FALSE;
+    dt_node_t    *DtRoot = dt_get ("/");
+    if (DtRoot != NULL) {
+      UINTN        TargetLen = 0u;
+      CONST CHAR8  *Target   = (CONST CHAR8 *)dt_node_prop (DtRoot, "target-type", &TargetLen);
+      if ((Target != NULL) && (TargetLen >= 4u) && (AsciiStrnCmp (Target, "J514", 4u) == 0)) {
+        IsJ514s = TRUE;
+      }
+    }
     STATIC CONST CHAR16 *CONST  EspPaths[] = {
       L"\\EFI\\Aurora\\tpmtfw.bin",
       L"\\EFI\\Aurora\\tpmtfw-j813.bin",
+      L"\\EFI\\Aurora\\tpmtfw-j514s.bin",
       L"\\EFI\\Aurora\\tpmtfw-j516c.bin"
     };
     for (I = 0u; I < Count; I++) {
@@ -1110,6 +1120,9 @@ MtpLoadTrackpadFirmware (
       for (P = 0u; P < ARRAY_SIZE (EspPaths); P++) {
         EFI_FILE_PROTOCOL  *File  = NULL;
         UINTN              ReadSz = MaxBytes;
+        if ((P == 2u) && !IsJ514s) {
+          continue;
+        }
         if (!EFI_ERROR (Root->Open (Root, &File, (CHAR16 *)EspPaths[P], EFI_FILE_MODE_READ, 0)) && (File != NULL)) {
           if (!EFI_ERROR (File->Read (File, &ReadSz, OutBuf)) &&
               (ReadSz >= APPLE_MTP_FW_HDR_SIZE) &&

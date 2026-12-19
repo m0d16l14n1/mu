@@ -1,9 +1,48 @@
-# J804 windows profile (Platform/MacBookPro2026Pkg)
+# J804 windows profile (Platform/MacBookPro2026Pkg + Platform/J804BoardPkg)
 
-Mu for the MacBook Pro 14-inch, M6 (J804, T8152), running at EL1 as the guest
-of the EL2 carrier: aura's `WINDOWS=1` personality ported to T8152.
-Build: `sh Tools/build-j804-windows.sh` on branch `j804-windows`;
-output `../out/j804-windows/artifacts/J804WIN_EFI.fd` with `MANIFEST.txt`.
+Mu for the MacBook Pro 14-inch, M6 (`J804`, `T8152`, `Mac18,1`, Board-ID `0x22`).
+
+## Unified 4-tier build (`Tools/mu-build j804`)
+
+J804 participates in the shared 4-tier architecture documented in
+`Docs/FORK.md` and `Docs/PLATFORMS.md`:
+
+- **Silicon tier** (`Silicon/Apple/T8152FamilyPkg/AcpiTables/CPUAcpiTables.inf`):
+  native AIC3 `CSRT.aslc` (`T815AIC3`, 360 bytes, 16 `ALI2` aliases), 12-core
+  `MADT_Static.aslc` (trimmed to live ADT by `AcpiPlatformDxe`, GICv2m stripped
+  on bare EL1 and kept under NV2), `GTDT.aslc` (EL2 virtual timer GSIV 28), and
+  3-cluster `PPTT.aslc` (6E + 2P + 4M).
+- **Board tier** (`Platform/J804BoardPkg/AcpiTables/DeviceAcpiTables.inf`):
+  unified `DSDT.asl` (`XHC1`/`XHC3` as `PNP0D15` with `AUSD`/`X1EN`/`X3EN`
+  live ADT gating, no duplicate inline `BAT0`), `FADT.aslc`
+  (`HW_REDUCED | PWR_BUTTON`), `DBG2.aslc`, `SMCG.asl` (`NTAS0052`), `KBL.asl`
+  (`NTAS0051`), `SENS.asl` (`AURA8155` + `TZ00..07` + `LID0` + `PBTN`),
+  `MTP.asl` (`NTAS0050` SCM-over-RTKit 5-window layout, GSIV 994 -> AIC 1500),
+  `N1.asl` (`AURA8130` unified N1 bus HID, gated by `aura_n1_validate`),
+  `CPUF.asl` (`AURA8142` manual DVFS via `AppleCpuFreqPep`), plus
+  `J8MEDCAP`-gated `AUDIO.asl` (`NTAS0081` + resourceless `AURA8156`),
+  `ISP.asl` (`AURA8190`/`NTAS0090`), `MESA.asl` (`NTAS00B0`), and `ANE.asl`
+  (`AURA815A`).
+- **Dynamic publishers** (`AcpiPlatformDxe` + `AppleSiliconFvMain.fdf.inc`):
+  `AcpiAnsPublisher.c` publishes `ANS0` (`ACPI\NTAS2004`, SART v4 +
+  ASCWrap-v8 post-office mailbox + `/arm-io/pmgr-child` `_DSD`),
+  `AcpiMediaBatteryPublisher.c` publishes `BAT0` (`ACPI\NTAS0053`), and
+  `AuraUsbAcpiPublisher.c` publishes `TYPC` (`AURA8158`) + `USB4` (`AURA8159`)
+  when `/chosen/aura,windows-usb-j804-v1 == 1`.
+
+Build: `Tools/mu-build j804` (sets `NTASI_MU_DEVICE=j804` -> `J804_UNIFIED_ACPI=TRUE`
+and `Platform/Features.py` defaults `storage` + `battery`).
+
+## Legacy carrier profile (`Tools/build-j804-windows.sh`)
+
+The legacy carrier-profile path (`J804_UNIFIED_ACPI=FALSE`, running at EL1 under
+Aura's emulated AHCI/Input/Scanout/vGIC carrier) remains supported unchanged via
+`sh Tools/build-j804-windows.sh` (output `../out/j804-windows/artifacts/J804WIN_EFI.fd`
+with `MANIFEST.txt`). The carrier profile carries inline `DSDT.asl` CPPC v3,
+`MADT.aslc` (12 cores + GICv2m SPIs 136..151 + PMU 23 / VGIC maint 25),
+`GTDT.aslc`, `PPTT.aslc`, `J804N1AcpiDxe` (`AURA8040`), `J804MediaAcpiDxe`
+(`Audio`/`ISP`/`Mesa`/`SDXC`/`ANE`), and optional `WM6_J804_*` carrier flags.
+
 The serial variant is `WM6_CLEAN=1 WM6_J804_VUART=TRUE
 WM6_OUTPUT_ROOT=../out/j804-windows-vuart sh Tools/build-j804-windows.sh`.
 Both variants share `Build/MacBookPro2026-AARCH64`; the script cleans it by

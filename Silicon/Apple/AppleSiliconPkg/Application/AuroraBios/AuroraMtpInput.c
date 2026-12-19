@@ -1174,6 +1174,22 @@ LoadTrackpadFirmwareContainer (
         }
         File->Close (File);
       }
+      if (FixedPcdGet32 (PcdAppleSocIdentifier) == 0x6030u) {
+        if (!EFI_ERROR (Root->Open (Root, &File, L"\\EFI\\Aurora\\tpmtfw-j514s.bin", EFI_FILE_MODE_READ, 0)) && File != NULL) {
+          ReadSz = MaxBytes;
+          if (!EFI_ERROR (File->Read (File, &ReadSz, OutBuf)) &&
+              ReadSz >= AURORA_MTP_FW_HDR_SIZE &&
+              MtpRdLe32 (OutBuf) == AURORA_MTP_FW_MAGIC) {
+            *OutLen = ReadSz;
+            AsciiStrCpyS (SourceOut, SourceCap, "ESP");
+            File->Close (File);
+            Root->Close (Root);
+            FreePool (Handles);
+            return TRUE;
+          }
+          File->Close (File);
+        }
+      }
       if (!EFI_ERROR (Root->Open (Root, &File, L"\\EFI\\Aurora\\tpmtfw-j516c.bin", EFI_FILE_MODE_READ, 0)) && File != NULL) {
         ReadSz = MaxBytes;
         if (!EFI_ERROR (File->Read (File, &ReadSz, OutBuf)) &&

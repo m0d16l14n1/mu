@@ -301,7 +301,7 @@ enum {
   CTRL_UTIL_SHELL,
   CTRL_UTIL_BOOT_OS,
 
-  CTRL_ADV_TAB_BASE = 40, // +0..4
+  CTRL_ADV_TAB_BASE = 40, // +0..(AURORA_TAB_COUNT-1)
 
   // Easy Mode Quick-Link & Action Buttons
   CTRL_EASY_POWER_BTN = 60,
@@ -343,6 +343,8 @@ enum {
   CTRL_SET_TBT_IOMMU,
   CTRL_SET_PCIE_REBAR,
   CTRL_SET_SLEEP_MODE,
+  CTRL_SET_SECBOOT_MODE,
+  CTRL_SET_SECBOOT_PROFILE,
 
   // Action Buttons
   CTRL_BTN_BOOT_UP = 200,
@@ -357,6 +359,8 @@ enum {
   CTRL_BTN_LOAD_DEFAULTS,
   CTRL_BTN_SAVE_REBOOT,
   CTRL_BTN_POWER_OFF,
+  CTRL_BTN_SECBOOT_ENROLL,
+  CTRL_BTN_SECBOOT_CLEAR,
 
   CTRL_BOOT_ROW_BASE = 300
 };
@@ -834,6 +838,10 @@ AuroraBiosStateInit (
   BiosStrCpy (State->Info.FirmwareVersion, sizeof (State->Info.FirmwareVersion), "Aurora Mu 2026");
   BiosStrCpy (State->Info.MtpFwSource, sizeof (State->Info.MtpFwSource), "NONE");
   BiosStrCpy (State->Info.ExternalGpuName, sizeof (State->Info.ExternalGpuName), "None Connected");
+  State->Info.SetupMode      = TRUE;
+  State->Info.SecureBootMode = AURORA_SECBOOT_MODE_DISABLED;
+  State->Info.KeyProfile     = AURORA_SECBOOT_PROFILE_MS_AND_3P;
+  BiosStrCpy (State->Info.SepDigestPrefix, sizeof (State->Info.SepDigestPrefix), "N/A");
 
   State->Mode           = AURORA_MODE_EASY;
   State->ActiveTab      = AURORA_TAB_TWEAKER;
@@ -853,6 +861,9 @@ AuroraBiosStateInit (
   AuroraBiosBuildLayout (State);
   MarkFullDirty (State);
 }
+
+// First body control index in Advanced Mode: 2 mode tabs + 6 utility buttons + AURORA_TAB_COUNT sub-tabs
+#define AURORA_ADV_FIRST_BODY_CTRL  (8 + (INT32)AURORA_TAB_COUNT)
 
 // ---------------------------------------------------------------------------
 // Layout Builder (Gigabyte 1:1 Easy Mode & Advanced Mode Geometry)
@@ -982,9 +993,9 @@ AuroraBiosBuildLayout (
       AddCtrl (State, QaX + 12 + 2 * (ColW + 8), Row2Y, ColW, 28, AURORA_CTRL_TOGGLE, CTRL_SET_CSM_ENABLE, 0);
     }
   } else {
-    // ADVANCED MODE: 5 horizontal Gigabyte sub-tabs
+    // ADVANCED MODE: 6 horizontal Gigabyte sub-tabs (Tweaker | Settings | Security | System Info. | Boot | Save & Exit)
     INT32  SubY   = 106;
-    INT32  SubW   = 156;
+    INT32  SubW   = 142;
     INT32  PaneX  = 24;
     INT32  PaneW  = W - 384;
     INT32  RowY   = 166;
@@ -1029,6 +1040,17 @@ AuroraBiosBuildLayout (
         AddCtrl (State, PaneX + 12, CsmGrpY + 4 * SetStep, PaneW - 24, SetRowH, AURORA_CTRL_TOGGLE, CTRL_SET_CSM_FULL_HEIGHT_SCALE, 0);
         AddCtrl (State, PaneX + 12, BtnY, 280, 34, AURORA_CTRL_BUTTON, CTRL_BTN_SCAN_USB, 0);
         AddCtrl (State, PaneX + 308, BtnY, 280, 34, AURORA_CTRL_BUTTON, CTRL_BTN_LOAD_DEFAULTS, 0);
+        break;
+      }
+
+      case AURORA_TAB_SECURITY: {
+        INT32  SecCtrlY = 456;
+        INT32  SecStep  = 40;
+        INT32  SecBtnY  = H - 102;
+        AddCtrl (State, PaneX + 12, SecCtrlY + 0 * SecStep, PaneW - 24, 34, AURORA_CTRL_CHOICE, CTRL_SET_SECBOOT_MODE, 0);
+        AddCtrl (State, PaneX + 12, SecCtrlY + 1 * SecStep, PaneW - 24, 34, AURORA_CTRL_CHOICE, CTRL_SET_SECBOOT_PROFILE, 0);
+        AddCtrl (State, PaneX + 12,  SecBtnY, 380, 36, AURORA_CTRL_BUTTON, CTRL_BTN_SECBOOT_ENROLL, 0);
+        AddCtrl (State, PaneX + 408, SecBtnY, 404, 36, AURORA_CTRL_BUTTON, CTRL_BTN_SECBOOT_CLEAR, 0);
         break;
       }
 
@@ -1126,6 +1148,14 @@ SwapBootEntries (
   AuroraBiosSetStatus (State, "Boot sequence updated (Press F10 to Save & Exit)", GetTheme (State)->AccentHi);
 }
 
+static BOOLEAN
+IsSecureBootEnforced (
+  const AURORA_BIOS_STATE  *State
+  )
+{
+  return (State->Info.SecureBootEnabled || State->Info.SecureBootMode == AURORA_SECBOOT_MODE_ENFORCE);
+}
+
 static VOID
 ActivateControl (
   AURORA_BIOS_STATE  *State,
@@ -1155,7 +1185,7 @@ ActivateControl (
     case CTRL_MODE_ADVANCED:
       if (State->Mode != AURORA_MODE_ADVANCED) {
         State->Mode           = AURORA_MODE_ADVANCED;
-        State->FocusedCtrlIdx = 13;
+        State->FocusedCtrlIdx = AURORA_ADV_FIRST_BODY_CTRL;
         State->HoveredCtrlIdx = -1;
         AuroraBiosBuildLayout (State);
         MarkFullDirty (State);
@@ -1274,10 +1304,17 @@ ActivateControl (
       AuroraBiosSetStatus (State, "Boot Splash Logo updated", T->AccentHi);
       return;
 
-    case CTRL_SET_DEFAULT_TARGET:
-      State->Config.DefaultBootTarget = (UINT8)((State->Config.DefaultBootTarget + (Dir < 0 ? 3u : 1u)) % 4u);
-      AuroraBiosSetStatus (State, "Default Boot Target updated", T->AccentHi);
+    case CTRL_SET_DEFAULT_TARGET: {
+      UINT32  Next = (State->Config.DefaultBootTarget + (Dir < 0 ? 3u : 1u)) % 4u;
+      if (Next == AURORA_BOOT_TARGET_CSM && IsSecureBootEnforced (State)) {
+        Next = (Next + (Dir < 0 ? 3u : 1u)) % 4u;
+        AuroraBiosSetStatus (State, "CSM boot target unavailable while Secure Boot is Enforced", T->Amber);
+      } else {
+        AuroraBiosSetStatus (State, "Default Boot Target updated", T->AccentHi);
+      }
+      State->Config.DefaultBootTarget = (UINT8)Next;
       return;
+    }
 
     case CTRL_SET_BOOT_TIMEOUT: {
       INT32  V = (INT32)State->Config.BootTimeoutSec + (Dir < 0 ? -1 : 1);
@@ -1320,6 +1357,14 @@ ActivateControl (
       return;
 
     case CTRL_SET_CSM_ENABLE:
+      if (State->Config.CsmEnable == 0u && IsSecureBootEnforced (State)) {
+        AuroraBiosSetStatus (
+          State,
+          "CSM Support locked while Secure Boot is Enforced (switch Secure Boot to Audit/Disabled first)",
+          T->Red
+          );
+        return;
+      }
       State->Config.CsmEnable = (State->Config.CsmEnable == 0u) ? 1u : 0u;
       AuroraBiosSetStatus (
         State,
@@ -1532,7 +1577,72 @@ ActivateControl (
       return;
     }
 
+    case CTRL_SET_SECBOOT_MODE: {
+      UINT32   Cur       = (State->Info.SecureBootMode < AURORA_SECBOOT_MODE_COUNT) ? State->Info.SecureBootMode : AURORA_SECBOOT_MODE_DISABLED;
+      UINT32   Next      = (Cur + (Dir < 0 ? (AURORA_SECBOOT_MODE_COUNT - 1u) : 1u)) % AURORA_SECBOOT_MODE_COUNT;
+      BOOLEAN  ClearedCsm = FALSE;
+      State->Info.SecureBootMode = (UINT8)Next;
+      State->PendingAction       = AURORA_ACTION_SECBOOT_SET_MODE;
+      State->PendingActionArg    = Next;
+      if (Next == AURORA_SECBOOT_MODE_ENFORCE) {
+        if (State->Config.CsmEnable != 0u) {
+          State->Config.CsmEnable = 0u;
+          ClearedCsm = TRUE;
+        }
+        if (State->Config.DefaultBootTarget == AURORA_BOOT_TARGET_CSM) {
+          State->Config.DefaultBootTarget = AURORA_BOOT_TARGET_OS;
+          ClearedCsm = TRUE;
+        }
+      }
+      AuroraBiosSetStatus (
+        State,
+        (Next == AURORA_SECBOOT_MODE_ENFORCE)
+          ? (ClearedCsm
+               ? "Applying UEFI Secure Boot: Enabled (Enforce) - CSM disabled..."
+               : "Applying UEFI Secure Boot: Enabled (Enforce)...")
+          : ((Next == AURORA_SECBOOT_MODE_AUDIT)
+              ? "Applying UEFI Secure Boot: Audit (Verify & Log)..."
+              : "Applying UEFI Secure Boot: Disabled (Setup Mode)..."),
+        (Next == AURORA_SECBOOT_MODE_ENFORCE) ? T->Green : ((Next == AURORA_SECBOOT_MODE_AUDIT) ? T->Amber : T->AccentHi)
+        );
+      return;
+    }
+
+    case CTRL_SET_SECBOOT_PROFILE: {
+      UINT32  Next = (State->Info.KeyProfile == AURORA_SECBOOT_PROFILE_MS_ONLY)
+                       ? AURORA_SECBOOT_PROFILE_MS_AND_3P
+                       : AURORA_SECBOOT_PROFILE_MS_ONLY;
+      State->Info.KeyProfile  = (UINT8)Next;
+      State->PendingAction    = AURORA_ACTION_SECBOOT_SET_PROFILE;
+      State->PendingActionArg = Next;
+      AuroraBiosSetStatus (
+        State,
+        (Next == AURORA_SECBOOT_PROFILE_MS_ONLY)
+          ? "Selecting Secure Boot Key Profile: Microsoft Only..."
+          : "Selecting Secure Boot Key Profile: Microsoft + 3rd Party...",
+        T->AccentHi
+        );
+      return;
+    }
+
+    case CTRL_BTN_SECBOOT_ENROLL:
+      State->PendingAction = AURORA_ACTION_SECBOOT_ENROLL_DEFAULTS;
+      AuroraBiosSetStatus (State, "Enrolling default Secure Boot keys and flushing ESP NVRAM...", T->WarmHi);
+      return;
+
+    case CTRL_BTN_SECBOOT_CLEAR:
+      State->PendingAction = AURORA_ACTION_SECBOOT_CLEAR_ALL_KEYS;
+      AuroraBiosSetStatus (State, "Clearing all Secure Boot keys (entering Setup Mode)...", T->Amber);
+      return;
     case CTRL_BTN_LAUNCH_CSM:
+      if (IsSecureBootEnforced (State)) {
+        AuroraBiosSetStatus (
+          State,
+          "Cannot launch Aurora CSM while Secure Boot is Enforced (switch to Audit/Disabled first)",
+          T->Red
+          );
+        return;
+      }
       AuroraBiosConfigFinalize (&State->Config);
       State->PendingAction = AURORA_ACTION_LAUNCH_CSM;
       AuroraBiosSetStatus (State, "Launching Aurora CSM (x86/x64 TSO Mode)...", T->Green);
@@ -1582,7 +1692,7 @@ ActivateControl (
     default:
       if (R->Kind == AURORA_CTRL_TAB) {
         State->ActiveTab      = (AURORA_BIOS_TAB)(R->Param % AURORA_TAB_COUNT);
-        State->FocusedCtrlIdx = 13;
+        State->FocusedCtrlIdx = AURORA_ADV_FIRST_BODY_CTRL;
         State->HoveredCtrlIdx = -1;
         AuroraBiosBuildLayout (State);
         MarkFullDirty (State);
@@ -1650,7 +1760,7 @@ AuroraBiosHandleKey (
 
     case AURORA_KEY_F2:
       State->Mode           = (State->Mode == AURORA_MODE_EASY) ? AURORA_MODE_ADVANCED : AURORA_MODE_EASY;
-      State->FocusedCtrlIdx = (State->Mode == AURORA_MODE_EASY) ? 8 : 13;
+      State->FocusedCtrlIdx = (State->Mode == AURORA_MODE_EASY) ? 8 : AURORA_ADV_FIRST_BODY_CTRL;
       State->HoveredCtrlIdx = -1;
       AuroraBiosBuildLayout (State);
       MarkFullDirty (State);
@@ -1661,7 +1771,7 @@ AuroraBiosHandleKey (
     case AURORA_KEY_F5:
       State->Mode      = AURORA_MODE_ADVANCED;
       State->ActiveTab = (AURORA_BIOS_TAB)((Key - AURORA_KEY_F3 + 2) % AURORA_TAB_COUNT);
-      State->FocusedCtrlIdx = 13;
+      State->FocusedCtrlIdx = AURORA_ADV_FIRST_BODY_CTRL;
       AuroraBiosBuildLayout (State);
       MarkFullDirty (State);
       return;
@@ -1688,7 +1798,7 @@ AuroraBiosHandleKey (
     case AURORA_KEY_ESC:
       if (State->Mode == AURORA_MODE_ADVANCED && State->ActiveTab != AURORA_TAB_EXIT) {
         State->ActiveTab      = AURORA_TAB_EXIT;
-        State->FocusedCtrlIdx = 13;
+        State->FocusedCtrlIdx = AURORA_ADV_FIRST_BODY_CTRL;
         AuroraBiosBuildLayout (State);
         MarkFullDirty (State);
       } else {
@@ -1699,7 +1809,7 @@ AuroraBiosHandleKey (
 
     case AURORA_KEY_TAB:
     case AURORA_KEY_DOWN: {
-      INT32  Start = (State->Mode == AURORA_MODE_EASY) ? 8 : 13;
+      INT32  Start = (State->Mode == AURORA_MODE_EASY) ? 8 : AURORA_ADV_FIRST_BODY_CTRL;
       if (State->ControlCount <= Start) Start = 0;
       if (State->FocusedCtrlIdx < Start || State->FocusedCtrlIdx + 1 >= State->ControlCount) {
         State->FocusedCtrlIdx = Start;
@@ -1712,7 +1822,7 @@ AuroraBiosHandleKey (
 
     case AURORA_KEY_SHIFT_TAB:
     case AURORA_KEY_UP: {
-      INT32  Start = (State->Mode == AURORA_MODE_EASY) ? 8 : 13;
+      INT32  Start = (State->Mode == AURORA_MODE_EASY) ? 8 : AURORA_ADV_FIRST_BODY_CTRL;
       if (State->ControlCount <= Start) Start = 0;
       if (State->FocusedCtrlIdx <= Start) {
         State->FocusedCtrlIdx = State->ControlCount - 1;
@@ -1725,7 +1835,7 @@ AuroraBiosHandleKey (
 
     case AURORA_KEY_LEFT:
       if (State->Mode == AURORA_MODE_ADVANCED &&
-          (State->FocusedCtrlIdx < 13 || State->FocusedCtrlIdx >= State->ControlCount ||
+          (State->FocusedCtrlIdx < AURORA_ADV_FIRST_BODY_CTRL || State->FocusedCtrlIdx >= State->ControlCount ||
            State->Controls[State->FocusedCtrlIdx].Kind == AURORA_CTRL_TAB)) {
         State->ActiveTab = (AURORA_BIOS_TAB)((State->ActiveTab + AURORA_TAB_COUNT - 1) % AURORA_TAB_COUNT);
         AuroraBiosBuildLayout (State);
@@ -1744,7 +1854,7 @@ AuroraBiosHandleKey (
 
     case AURORA_KEY_RIGHT:
       if (State->Mode == AURORA_MODE_ADVANCED &&
-          (State->FocusedCtrlIdx < 13 || State->FocusedCtrlIdx >= State->ControlCount ||
+          (State->FocusedCtrlIdx < AURORA_ADV_FIRST_BODY_CTRL || State->FocusedCtrlIdx >= State->ControlCount ||
            State->Controls[State->FocusedCtrlIdx].Kind == AURORA_CTRL_TAB)) {
         State->ActiveTab = (AURORA_BIOS_TAB)((State->ActiveTab + 1) % AURORA_TAB_COUNT);
         AuroraBiosBuildLayout (State);
@@ -2623,6 +2733,8 @@ GetControlLabel (
     case CTRL_SET_TBT_IOMMU:      return "Thunderbolt IOMMU";
     case CTRL_SET_PCIE_REBAR:     return "PCIe Resizable BAR";
     case CTRL_SET_SLEEP_MODE:     return "Sleep Mode";
+    case CTRL_SET_SECBOOT_MODE:   return "Secure Boot Mode";
+    case CTRL_SET_SECBOOT_PROFILE:return "Key Store Profile";
     default:                      return "";
   }
 }
@@ -2701,7 +2813,7 @@ GetControlValueStr (
       BiosStrCpy (Out, OutSize, C->VirtualizationEnable ? "Enabled" : "Disabled");
       return;
     case CTRL_SET_CSM_ENABLE:
-      BiosStrCpy (Out, OutSize, C->CsmEnable ? "Enabled" : "Disabled");
+      BiosStrCpy (Out, OutSize, IsSecureBootEnforced (State) ? "Locked (SecBoot)" : (C->CsmEnable ? "Enabled" : "Disabled"));
       return;
     case CTRL_SET_CSM_BOOT_MODE: {
       static const char  *Modes[4] = { "Auto (BIOS/UEFI)", "Legacy BIOS CSM", "UEFI x64 + CSM", "UEFI IA32 + CSM" };
@@ -2786,6 +2898,17 @@ GetControlValueStr (
       BiosStrCpy (Out, OutSize, Modes[(C->SleepMode < AURORA_SLEEP_MODE_COUNT) ? C->SleepMode : 0u]);
       return;
     }
+    case CTRL_SET_SECBOOT_MODE:
+      BiosStrCpy (Out, OutSize,
+        State->Info.SecureBootMode == AURORA_SECBOOT_MODE_ENFORCE ? "Enabled (Enforce)" :
+        (State->Info.SecureBootMode == AURORA_SECBOOT_MODE_AUDIT ? "Audit (Verify & Log)" : "Disabled"));
+      return;
+    case CTRL_SET_SECBOOT_PROFILE:
+      BiosStrCpy (Out, OutSize,
+        State->Info.KeyProfile == AURORA_SECBOOT_PROFILE_MS_ONLY ? "Microsoft Only" :
+        (State->Info.KeyProfile == AURORA_SECBOOT_PROFILE_MS_AND_3P ? "Microsoft + 3rd Party" :
+        (State->Info.KeyProfile == AURORA_SECBOOT_PROFILE_CUSTOM ? "Custom" : "None (Empty)")));
+      return;
     default:
       Out[0] = '\0';
       return;
@@ -2807,7 +2930,7 @@ GetControlToggleBool (
     case CTRL_SET_EXT_USB_BOOT:   return State->Config.ExternalUsbBoot != 0u;
     case CTRL_SET_ENTER_ONCE:     return State->Config.EnterBiosOnce != 0u;
     case CTRL_SET_VIRTUALIZATION: return State->Config.VirtualizationEnable != 0u;
-    case CTRL_SET_CSM_ENABLE:     return State->Config.CsmEnable != 0u;
+    case CTRL_SET_CSM_ENABLE:     return (!IsSecureBootEnforced (State) && State->Config.CsmEnable != 0u);
     case CTRL_SET_CSM_TSO:        return State->Config.CsmTsoEnable != 0u;
     case CTRL_SET_CSM_HW_MMU:     return State->Config.CsmHwMmuEnable != 0u;
     case CTRL_SET_CSM_NIC:        return State->Config.CsmNicEnable != 0u;
@@ -2857,7 +2980,7 @@ GetItemHelpText (
     case CTRL_SET_VIRTUALIZATION:
       return "Expose ARMv8.4 FEAT_NV2 Virtual EL2 for Hyper-V, VBS, and WSL2. Disable to drop to native EL1 for max bare-metal speed.";
     case CTRL_SET_CSM_ENABLE:
-      return "Enable Aurora CSM Mode to boot x86/x86_64 Legacy BIOS and Class-2 UEFI ISOs (Windows 7, Linux, DOS) over UEFI GOP/BlockIo/MTP.";
+      return "Enable Aurora CSM Mode to boot x86/x86_64 Legacy BIOS and Class-2 UEFI ISOs (mutually exclusive with Secure Boot Enforce).";
     case CTRL_SET_CSM_BOOT_MODE:
       return "Select Auto, Legacy BIOS CSM (El Torito), Class-2 UEFI x64 (with VBE INT 10h), or UEFI IA32 boot firmware.";
     case CTRL_SET_CSM_TSO:
@@ -2892,6 +3015,14 @@ GetItemHelpText (
       return "Enable PCIe Resizable BAR (Cap 0x0015) for UEFI PciBusDxe and Thunderbolt/USB4 eGPUs (negotiates up to the full 8 GiB 64-bit BAR window per port on Apple Silicon).";
     case CTRL_SET_SLEEP_MODE:
       return "Select mutually exclusive Windows ARM64 sleep policy: Auto (payload default), Disabled, S0ix (Modern Standby, SoC on), S0ix + S4, S2R (SoC sleep inside Modern Standby, needs winsleep=5), S2R + S4, or S4 Only. S0ix/S2R cannot exceed the Aura payload winsleep= cap.";
+    case CTRL_SET_SECBOOT_MODE:
+      return "UEFI Secure Boot policy: Disabled (Setup Mode), Audit (verify PE/COFF signatures & log to SEP without blocking), or Enabled (Enforce via DxeImageVerificationLib). WARNING: Enabled (Enforce) causes Windows ci.dll to reject testsigning on drivers unless production-signed; Audit is recommended for test-signed Windows dev boots.";
+    case CTRL_SET_SECBOOT_PROFILE:
+      return "Select official Microsoft 2011+2023 UEFI key bundle: Microsoft + 3rd Party (Windows PCA/UEFI + 3rd-Party UEFI CA & Option ROM) or Microsoft Only (Windows PCA 2011 + Windows UEFI CA 2023).";
+    case CTRL_BTN_SECBOOT_ENROLL:
+      return "Re-enroll KEK and db from the selected Key Store Profile (plus Aurora PK when Enabled/Enforce) and persist the authenticated variable store to ESP.";
+    case CTRL_BTN_SECBOOT_CLEAR:
+      return "Delete PK, KEK, db, and dbx, return firmware to UEFI Setup Mode (Secure Boot Disabled), and flush the cleared store to ESP.";
     case CTRL_BTN_LAUNCH_CSM:
       return "Save settings and immediately launch Aurora CSM to boot the selected x86/x64 media (ISO, USB, HDD, or PXE).";
     case CTRL_BTN_SAVE_EXIT:
@@ -3133,6 +3264,19 @@ RenderEasyMode (
     GetControlValueStr (State, CTRL_SET_KBD_BACKLIGHT, Tmp, sizeof (Tmp));
     DrawTextFace (Buf, W, H, &mAuroraFontBody,  Col1X + 198, MidY + 38, T->White, Tmp);
 
+    // Compact Secure Boot + SEP Measured Boot status badge inside Easy Mode middle card
+    FillRect (Buf, W, H, Col1X + 12, MidY + 68, Col1W - 24, 1, T->Divider);
+    DrawTextFace (Buf, W, H, &mAuroraFontSmall, Col1X + 16, MidY + 78, T->TextMuted, "Secure Boot:");
+    DrawTextFace (Buf, W, H, &mAuroraFontSmall, Col1X + 114, MidY + 78,
+      (State->Info.SecureBootMode == AURORA_SECBOOT_MODE_ENFORCE) ? T->Green :
+      ((State->Info.SecureBootMode == AURORA_SECBOOT_MODE_AUDIT) ? T->Amber : T->TextSec),
+      (State->Info.SecureBootMode == AURORA_SECBOOT_MODE_ENFORCE) ? "Enforce" :
+      ((State->Info.SecureBootMode == AURORA_SECBOOT_MODE_AUDIT) ? "Audit" : "Disabled"));
+    DrawTextFace (Buf, W, H, &mAuroraFontSmall, Col1X + 16, MidY + 102, T->TextMuted, "SEP Measured:");
+    DrawTextFace (Buf, W, H, &mAuroraFontSmall, Col1X + 114, MidY + 102,
+      State->Info.SepCsrLocked ? T->Green : (State->Info.SepCsrPresent ? T->WarmHi : T->TextMuted),
+      State->Info.SepCsrLocked ? "Locked" : (State->Info.SepCsrPresent ? "Active" : "N/A"));
+
     // Card B: Peripherals (mirrors Peripherals)
     DrawGigabyteCard (Buf, W, H, Col2X, MidY, Col2W, MidH, "Peripherals", T);
     {
@@ -3307,7 +3451,7 @@ RenderAdvancedMode (
   )
 {
   static const char  *SubTabNames[AURORA_TAB_COUNT] = {
-    "Tweaker", "Settings", "System Info.", "Boot", "Save & Exit"
+    "Tweaker", "Settings", "Security", "System Info.", "Boot", "Save & Exit"
   };
   const AURORA_BIOS_THEME_PALETTE  *T    = GetTheme (State);
   INT32                            W     = State->Width;
@@ -3447,14 +3591,104 @@ RenderAdvancedMode (
     DrawTextFace (Buf, W, H, &mAuroraFontSmall, SideX + 14, HelpY + HelpH - 24, T->TextMuted, "F2: Easy Mode   |   F10: Save & Exit");
   }
 
-  // If System Info tab is open, draw full live hardware + input diagnostics table
-  if (State->ActiveTab == AURORA_TAB_SYSINFO) {
-    INT32  Sy = PaneY + 20;
-    INT32  Step = 30;
+  // If Security tab is open, render live UEFI Secure Boot + Apple SEP Measured Boot telemetry
+  if (State->ActiveTab == AURORA_TAB_SECURITY) {
+    INT32       Sy = PaneY + 18;
+    INT32       Step = 28;
+    INT32       Vx = PaneX + 240;
+    const char  *SbModeStr;
+    UINT32      SbModeCol;
+    const char  *ProfStr;
+    const char  *PolicyStr;
+    const char  *StateStr;
+    const char  *FlavStr;
+
+    DrawTextFace (Buf, W, H, &mAuroraFontBold, PaneX + 18, Sy, T->WarmHi, "UEFI Secure Boot & Apple SEP Measured Boot");
+    Sy += 30;
+
+    if (State->Info.SecureBootEnabled || State->Info.SecureBootMode == AURORA_SECBOOT_MODE_ENFORCE) {
+      SbModeStr = "Enabled (Enforce)";
+      SbModeCol = T->Green;
+    } else if (State->Info.SecureBootMode == AURORA_SECBOOT_MODE_AUDIT) {
+      SbModeStr = "Audit (Verify & Log)";
+      SbModeCol = T->Amber;
+    } else {
+      SbModeStr = "Disabled";
+      SbModeCol = T->TextSec;
+    }
+
+    BiosStrCpy (Tmp, sizeof (Tmp), SbModeStr);
+    BiosStrCat (Tmp, sizeof (Tmp), State->Info.SetupMode ? "  |  SetupMode: 1 (Setup)" : "  |  SetupMode: 0 (User)");
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, PaneX + 18, Sy + 0 * Step, T->TextSec, "UEFI Secure Boot");
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, Vx,         Sy + 0 * Step, SbModeCol, Tmp);
+
+    ProfStr = (State->Info.KeyProfile == AURORA_SECBOOT_PROFILE_MS_ONLY)   ? "Microsoft Only" :
+              (State->Info.KeyProfile == AURORA_SECBOOT_PROFILE_MS_AND_3P) ? "Microsoft + 3rd Party" :
+              (State->Info.KeyProfile == AURORA_SECBOOT_PROFILE_CUSTOM)    ? "Custom" : "None (Empty)";
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, PaneX + 18, Sy + 1 * Step, T->TextSec, "Active Key Profile");
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, Vx,         Sy + 1 * Step, T->White, ProfStr);
+
+    BiosStrCpy (Tmp, sizeof (Tmp), "PK: ");
+    BiosFmtU32 (Num, sizeof (Num), State->Info.PkCount);
+    BiosStrCat (Tmp, sizeof (Tmp), Num);
+    BiosStrCat (Tmp, sizeof (Tmp), "   |   KEK: ");
+    BiosFmtU32 (Num, sizeof (Num), State->Info.KekCount);
+    BiosStrCat (Tmp, sizeof (Tmp), Num);
+    BiosStrCat (Tmp, sizeof (Tmp), "   |   db: ");
+    BiosFmtU32 (Num, sizeof (Num), State->Info.DbCount);
+    BiosStrCat (Tmp, sizeof (Tmp), Num);
+    BiosStrCat (Tmp, sizeof (Tmp), "   |   dbx: ");
+    BiosFmtU32 (Num, sizeof (Num), State->Info.DbxCount);
+    BiosStrCat (Tmp, sizeof (Tmp), Num);
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, PaneX + 18, Sy + 2 * Step, T->TextSec, "Enrolled Key Store");
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, Vx,         Sy + 2 * Step, T->TextPri, Tmp);
+
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, PaneX + 18, Sy + 3 * Step, T->TextSec, "Aura Stage 1/2 Chain");
+    if (!State->Info.AuraSecBootPresent) {
+      DrawTextFace (Buf, W, H, &mAuroraFontBody, Vx, Sy + 3 * Step, T->TextMuted, "Not Present (Direct Boot)");
+    } else {
+      PolicyStr = (State->Info.AuraPolicy == 2u) ? "Enforce" : ((State->Info.AuraPolicy == 1u) ? "Audit" : "Off");
+      StateStr  = (State->Info.AuraState == 2u)  ? "Verified" :
+                  ((State->Info.AuraState == 1u) ? "Partial" : "Unverified");
+      FlavStr   = (State->Info.AuraFlavour == 1u) ? "Secure" : "Dev";
+      BiosStrCpy (Tmp, sizeof (Tmp), "Policy: ");
+      BiosStrCat (Tmp, sizeof (Tmp), PolicyStr);
+      BiosStrCat (Tmp, sizeof (Tmp), "  |  State: ");
+      BiosStrCat (Tmp, sizeof (Tmp), StateStr);
+      BiosStrCat (Tmp, sizeof (Tmp), "  |  ");
+      BiosStrCat (Tmp, sizeof (Tmp), FlavStr);
+      DrawTextClipped (Buf, W, H, &mAuroraFontBody, Vx, Sy + 3 * Step, (PaneX + PaneW - 14) - Vx,
+        (State->Info.AuraState == 2u) ? T->Green : T->Amber, Tmp);
+    }
+
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, PaneX + 18, Sy + 4 * Step, T->TextSec, "SEP Measured Boot");
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, Vx,         Sy + 4 * Step,
+      State->Info.SepCsrLocked ? T->Green : (State->Info.SepCsrPresent ? T->WarmHi : T->TextMuted),
+      State->Info.SepCsrLocked ? "Locked (Hardware CSR Ratcheted)" :
+      (State->Info.SepCsrPresent ? "Active (Hardware SEP SKS CSR)" : "N/A (No SEP CSR Handoff)"));
+
+    BiosFmtU32 (Tmp, sizeof (Tmp), State->Info.SepEventCount);
+    BiosStrCat (Tmp, sizeof (Tmp), " measured boot events");
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, PaneX + 18, Sy + 5 * Step, T->TextSec, "SEP Event Log");
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, Vx,         Sy + 5 * Step, T->TextPri, Tmp);
+
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, PaneX + 18, Sy + 6 * Step, T->TextSec, "SEP CSR Digest");
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, Vx,         Sy + 6 * Step, T->AccentHi,
+      (State->Info.SepDigestPrefix[0] != '\0') ? State->Info.SepDigestPrefix : "N/A");
+
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, PaneX + 18, Sy + 7 * Step, T->TextSec, "Windows CI Notice");
+    DrawTextClipped (Buf, W, H, &mAuroraFontSmall, Vx, Sy + 7 * Step + 2, (PaneX + PaneW - 14) - Vx, T->Amber,
+      "Enforce blocks Windows testsigning on drivers; use Audit for dev boots");
+
+    FillRect (Buf, W, H, PaneX + 12, 424, PaneW - 24, 1, T->Divider);
+    DrawTextFace (Buf, W, H, &mAuroraFontBold, PaneX + 16, 432, T->WarmHi, "UEFI Secure Boot Policy & Key Provisioning");
+  } else if (State->ActiveTab == AURORA_TAB_SYSINFO) {
+    INT32  Sy = PaneY + 18;
+    INT32  Step = 27;
     INT32  Vx = PaneX + 260;
 
     DrawTextFace (Buf, W, H, &mAuroraFontBold, PaneX + 18, Sy, T->WarmHi, "System & Native Input Diagnostics");
-    Sy += 34;
+    Sy += 30;
 
     DrawTextFace (Buf, W, H, &mAuroraFontBody, PaneX + 18, Sy + 0 * Step, T->TextSec, "Platform / Board");
     DrawTextFace (Buf, W, H, &mAuroraFontBody, Vx,         Sy + 0 * Step, T->White, State->Info.PlatformName);
@@ -3595,6 +3829,23 @@ RenderAdvancedMode (
         State->Info.ExternalGpuFound ? T->Green : T->TextPri, Tmp
         );
     }
+
+    DrawTextFace (Buf, W, H, &mAuroraFontBody, PaneX + 18, Sy + 13 * Step, T->TextSec, "Secure Boot / SEP");
+    {
+      BiosStrCpy (Tmp, sizeof (Tmp), "Secure Boot: ");
+      BiosStrCat (Tmp, sizeof (Tmp),
+        (State->Info.SecureBootMode == AURORA_SECBOOT_MODE_ENFORCE) ? "Enforce" :
+        ((State->Info.SecureBootMode == AURORA_SECBOOT_MODE_AUDIT) ? "Audit" : "Disabled"));
+      BiosStrCat (Tmp, sizeof (Tmp), "  |  SEP Measured Boot: ");
+      BiosStrCat (Tmp, sizeof (Tmp),
+        State->Info.SepCsrLocked ? "Locked" : (State->Info.SepCsrPresent ? "Active" : "N/A"));
+      DrawTextClipped (
+        Buf, W, H, &mAuroraFontBody, Vx, Sy + 13 * Step, (PaneX + PaneW - 14) - Vx,
+        (State->Info.SecureBootMode == AURORA_SECBOOT_MODE_ENFORCE) ? T->Green :
+        ((State->Info.SecureBootMode == AURORA_SECBOOT_MODE_AUDIT) ? T->Amber : T->TextPri),
+        Tmp
+        );
+    }
   } else if (State->ActiveTab == AURORA_TAB_SETTINGS) {
     FillRect (Buf, W, H, PaneX + 12, 326, PaneW - 24, 1, T->Divider);
     DrawTextFace (Buf, W, H, &mAuroraFontBold, PaneX + 16, 333, T->WarmHi, "Thunderbolt / PCIe eGPU (IOMMU & ReBAR)");
@@ -3702,8 +3953,13 @@ RenderAdvancedMode (
         case CTRL_BTN_BOOT_DOWN:    Lbl = "Move Down"; break;
         case CTRL_BTN_BOOT_NOW:     Lbl = "Boot Selected Entry"; TCol = T->WarmHi; break;
         case CTRL_BTN_LAUNCH_CSM:
-          Lbl = (State->Config.CsmBootDeviceOrder == AURORA_CSM_BOOT_PXE) ? "Boot CSM PXE" : "Boot CSM x86/x64";
-          TCol = T->Green;
+          if (IsSecureBootEnforced (State)) {
+            Lbl  = "CSM Locked (SB)";
+            TCol = T->TextMuted;
+          } else {
+            Lbl  = (State->Config.CsmBootDeviceOrder == AURORA_CSM_BOOT_PXE) ? "Boot CSM PXE" : "Boot CSM x86/x64";
+            TCol = T->Green;
+          }
           break;
         case CTRL_BTN_LAUNCH_SHELL: Lbl = "Launch UEFI Shell"; break;
         case CTRL_BTN_SCAN_USB:     Lbl = "Re-Scan Input Devices"; break;
@@ -3713,6 +3969,8 @@ RenderAdvancedMode (
         case CTRL_BTN_DISCARD_EXIT: Lbl = "Discard Changes & Exit Setup"; break;
         case CTRL_BTN_SAVE_REBOOT:  Lbl = "Save Changes & Cold Reboot"; break;
         case CTRL_BTN_POWER_OFF:    Lbl = "Power Off System"; TCol = T->Red; break;
+        case CTRL_BTN_SECBOOT_ENROLL: Lbl = "Enroll / Reset Default Keys"; TCol = T->WarmHi; break;
+        case CTRL_BTN_SECBOOT_CLEAR:  Lbl = "Clear All Secure Boot Keys (Setup Mode)"; TCol = T->Amber; break;
         default: break;
       }
       DrawMetallicButton (Buf, W, H, R->X, R->Y, R->W, R->H, Hov, Foc, TCol, Lbl, T);

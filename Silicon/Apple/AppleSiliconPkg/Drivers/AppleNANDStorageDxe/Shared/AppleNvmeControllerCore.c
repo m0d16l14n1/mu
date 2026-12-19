@@ -242,9 +242,11 @@ int ntasi_ans_controller_start_variant(
 
     if (linear) {
         if (hw->linear_sq_ctrl_present) {
-            value = read32(controller, NTASI_ANS_REG_LINEAR_SQ_CTRL);
-            write32(controller, NTASI_ANS_REG_LINEAR_SQ_CTRL,
-                    value | NTASI_ANS_LINEAR_SQ_EN);
+            uint32_t lsq_off = (hw->linear_sq_ctrl_offset != 0u)
+                ? hw->linear_sq_ctrl_offset
+                : NTASI_ANS_REG_LINEAR_SQ_CTRL;
+            value = read32(controller, lsq_off);
+            write32(controller, lsq_off, value | NTASI_ANS_LINEAR_SQ_EN);
         }
         if (hw->prp_null_check_ctrl_present) {
             value = read32(controller, NTASI_ANS_REG_UNKNOWN_CTRL);
@@ -261,26 +263,27 @@ int ntasi_ans_controller_start_variant(
         write64(controller, NTASI_ANS_REG_NVMMU_IOSQ_BASE, io->tcbs_dma);
 
         if (hw->secure_io_queue_registers) {
+            uint32_t qshift = hw->queue_reg_shift;
             /*
-             * T8142's CoastGuard/SPTM contract requires the queue geometry,
+             * T8142/T8152 CoastGuard/SPTM contract requires the queue geometry,
              * completion queue, then submission queue in this exact order.
              * Use low-dword, barrier, high-dword writes as the working m1n1
              * implementation does; a generic 64-bit MMIO store is not
              * equivalent at this secure aperture.
              */
-            write32(controller, NTASI_ANS_REG_SECURE_IOQA,
+            write32(controller, NTASI_ANS_REG_SECURE_IOQA + qshift,
                     ntasi_ans_aqa(slots));
             dma_write_barrier(controller);
-            write32(controller, NTASI_ANS_REG_SECURE_IOCQ_ADDR,
+            write32(controller, NTASI_ANS_REG_SECURE_IOCQ_ADDR + qshift,
                     (uint32_t)io->completions_dma);
             dma_write_barrier(controller);
-            write32(controller, NTASI_ANS_REG_SECURE_IOCQ_ADDR + 4u,
+            write32(controller, NTASI_ANS_REG_SECURE_IOCQ_ADDR + qshift + 4u,
                     (uint32_t)(io->completions_dma >> 32));
             dma_write_barrier(controller);
-            write32(controller, NTASI_ANS_REG_SECURE_IOSQ_ADDR,
+            write32(controller, NTASI_ANS_REG_SECURE_IOSQ_ADDR + qshift,
                     (uint32_t)io->commands_dma);
             dma_write_barrier(controller);
-            write32(controller, NTASI_ANS_REG_SECURE_IOSQ_ADDR + 4u,
+            write32(controller, NTASI_ANS_REG_SECURE_IOSQ_ADDR + qshift + 4u,
                     (uint32_t)(io->commands_dma >> 32));
             dma_write_barrier(controller);
         }
@@ -291,9 +294,9 @@ int ntasi_ans_controller_start_variant(
     if (!poll_mask(controller, NTASI_ANS_REG_CSTS, NTASI_ANS_CSTS_RDY, 0))
         return NTASI_ANS_CONTROLLER_ERR_DISABLE_TIMEOUT;
 
-    write64(controller, NTASI_ANS_REG_ASQ, admin->commands_dma);
-    write64(controller, NTASI_ANS_REG_ACQ, admin->completions_dma);
-    write32(controller, NTASI_ANS_REG_AQA,
+    write64(controller, NTASI_ANS_REG_ASQ + hw->queue_reg_shift, admin->commands_dma);
+    write64(controller, NTASI_ANS_REG_ACQ + hw->queue_reg_shift, admin->completions_dma);
+    write32(controller, NTASI_ANS_REG_AQA + hw->queue_reg_shift,
             ntasi_ans_aqa(hw->admin_queue_depth));
 
     write32(controller, NTASI_ANS_REG_CC,

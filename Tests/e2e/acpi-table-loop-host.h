@@ -43,6 +43,7 @@ typedef struct { UINT32 a; UINT16 b, c; UINT8 d[8]; } EFI_GUID;
 #define EFI_SUCCESS                0
 #define EFI_WARN_BUFFER_TOO_SMALL  4
 #define EFI_INVALID_PARAMETER      ENCODE_ERROR (2)
+#define EFI_OUT_OF_RESOURCES       ENCODE_ERROR (9)
 #define EFI_NOT_FOUND              ENCODE_ERROR (14)
 #define EFI_ABORTED                ENCODE_ERROR (21)
 #define EFI_COMPROMISED_DATA       ENCODE_ERROR (33)
@@ -106,8 +107,11 @@ dt_node_t  *dt_get (const char *Name);
 void       *dt_prop (dt_node_t *Node, const char *Key, size_t *Length);
 void       *dt_get_prop (const char *Device, const char *Prop, size_t *Size);
 
-/* MemoryAllocationLib / PrintLib / DXE services used by the G17 helper. */
+/* MemoryAllocationLib / BaseLib / PrintLib / DXE services used by helpers. */
+VOID   *AllocatePool (UINTN AllocationSize);
+VOID   *AllocateCopyPool (UINTN AllocationSize, CONST VOID *Buffer);
 VOID   FreePool (VOID *Buffer);
+UINT8  CalculateCheckSum8 (CONST UINT8 *Buffer, UINTN Size);
 UINTN  AsciiSPrint (CHAR8 *Buffer, UINTN Size, CONST CHAR8 *Format, ...);
 typedef enum {
   EfiGcdMemoryTypeNonExistent,
@@ -158,13 +162,19 @@ typedef struct {
 #define EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE  (1u << 21)
 #pragma pack()
 
-/* The admission helpers outside AcpiPlatform.c, compiled from the revision
- * under test.  AppleJ813UnifiedDisplaySelected exists only in revisions with
- * the unified selection; older revisions never reference it. */
+typedef struct EFI_ACPI_TABLE_PROTOCOL EFI_ACPI_TABLE_PROTOCOL;
+struct EFI_ACPI_TABLE_PROTOCOL {
+  EFI_STATUS (EFIAPI *InstallAcpiTable)(EFI_ACPI_TABLE_PROTOCOL *, VOID *, UINTN, UINTN *);
+};
+
+/* The admission and dynamic-publisher helpers outside AcpiPlatform.c, compiled
+ * from the revision under test.  AppleJ813UnifiedDisplaySelected and
+ * AuraInstallLps0Table exist only in revisions that carry them. */
 BOOLEAN AppleG17GpuTableAdmitted (IN OUT EFI_ACPI_DESCRIPTION_HEADER *Table, IN UINTN Size);
 BOOLEAN AppleJ813DisplayTableAdmitted (IN CONST EFI_ACPI_DESCRIPTION_HEADER *Table, IN UINTN Size);
 BOOLEAN AppleJ813UnifiedDisplaySelected (VOID);
 BOOLEAN AppleJ516cGpuTableAdmitted (IN OUT EFI_ACPI_DESCRIPTION_HEADER *Table, IN UINTN Size);
 BOOLEAN AppleJ313GpuTableAdmitted (IN OUT EFI_ACPI_DESCRIPTION_HEADER *Table, IN UINTN Size);
+EFI_STATUS AuraInstallLps0Table (IN EFI_ACPI_TABLE_PROTOCOL *AcpiTable);
 
 #endif

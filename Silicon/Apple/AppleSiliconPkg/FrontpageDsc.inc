@@ -15,7 +15,9 @@
   # Contains intrinsics for crypto operations
   #
   IntrinsicLib|CryptoPkg/Library/IntrinsicLib/IntrinsicLib.inf
+!if $(SECURE_BOOT_ENABLE) != TRUE
   BaseCryptLib|CryptoPkg/Library/BaseCryptLibNull/BaseCryptLibNull.inf
+!endif
   #
   # Library to provide platform version information
   #

@@ -71,6 +71,8 @@ static __attribute__((unused)) EFI_STATUS AppleAnsPmgrSelectDomain(const char *T
     *Base = PcdAppleAnsPmgrResetBase;
   } else if (!strcmp(First, "APCIE_ST")) {
     *Base = PcdAppleAnsPmgrApcieStBase;
+  } else if (SILICON_PLATFORM == 8122) {
+    return EFI_NOT_FOUND; /* T8122 has no system-storage domain */
   } else {
     *Base = PcdAppleAnsPmgrApcieStSysBase;
   }
@@ -128,6 +130,7 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "missing")) Missing = true;
   if (!strcmp(argv[1], "present")) Missing = false;
   if (!strcmp(argv[1], "zero")) CtrlBase = 0;
+  if (!strcmp(argv[1], "zero-length")) { Missing = false; CtrlSize = 0; }
   if (!strcmp(argv[1], "short")) { Missing = false; CtrlSize = 0xf000; }
   if (!strcmp(argv[1], "unaligned-base")) CtrlBase++;
   if (!strcmp(argv[1], "unaligned-size")) CtrlSize++;

@@ -24,11 +24,14 @@
 #include <Guid/EventGroup.h>
 #include <Guid/FileInfo.h>
 #include <Guid/Gpt.h>
+#include <Guid/VariableFormat.h>
+#include <IndustryStandard/AuraSecBootHandoff.h>
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/DevicePathLib.h>
 #include <Library/MemoryAllocationLib.h>
+#include <Library/PcdLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiDriverEntryPoint.h>
 #include <Library/UefiLib.h>
@@ -42,9 +45,11 @@
 
 #include "AppleEspNvramCore.h"
 
-#define APPLE_ESP_NVRAM_DIR_PATH     L"\\EFI\\Aurora"
-#define APPLE_ESP_NVRAM_SLOT_A_PATH  L"\\EFI\\Aurora\\nvram_a.bin"
-#define APPLE_ESP_NVRAM_SLOT_B_PATH  L"\\EFI\\Aurora\\nvram_b.bin"
+#define APPLE_ESP_NVRAM_DIR_PATH        L"\\EFI\\Aurora"
+#define APPLE_ESP_NVRAM_SLOT_A_PATH     L"\\EFI\\Aurora\\nvram_a.bin"
+#define APPLE_ESP_NVRAM_SLOT_B_PATH     L"\\EFI\\Aurora\\nvram_b.bin"
+#define APPLE_ESP_AUTHVARS_SLOT_A_PATH  L"\\EFI\\Aurora\\authvars_a.bin"
+#define APPLE_ESP_AUTHVARS_SLOT_B_PATH  L"\\EFI\\Aurora\\authvars_b.bin"
 
 typedef struct {
   UINT8   VendorGuid[16];
@@ -71,6 +76,11 @@ STATIC BOOLEAN               mResetNotifyRegistered = FALSE;
 STATIC APPLE_ESP_NVRAM_SLOT  mActiveSlot            = APPLE_ESP_NVRAM_SLOT_NONE;
 STATIC UINT64                mGeneration            = 0;
 STATIC UINT32                mLastFlushedPayloadCrc = 0;
+
+STATIC BOOLEAN               mHasAuthVarsOnEsp         = FALSE;
+STATIC APPLE_ESP_NVRAM_SLOT  mAuthVarsActiveSlot       = APPLE_ESP_NVRAM_SLOT_NONE;
+STATIC UINT64                mAuthVarsGeneration       = 0;
+STATIC UINT32                mAuthVarsLastPayloadCrc   = 0;
 
 STATIC EFI_EVENT  mReadyToBootEvent           = NULL;
 STATIC EFI_EVENT  mBeforeExitBootServicesEvent = NULL;
@@ -473,7 +483,7 @@ WriteEspFileAtomicSlot (
                    EFI_FILE_DIRECTORY
                    );
   if (EFI_ERROR (Status) || (Dir == NULL)) {
-    return Status;
+    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
   }
 
   Dir->Close (Dir);
@@ -482,10 +492,18 @@ WriteEspFileAtomicSlot (
   // Delete any pre-existing target slot file so shrinking blobs never retain
   // stale trailing bytes in FAT32.
   //
-  if (!EFI_ERROR (Root->Open (Root, &Old, (CHAR16 *)Path, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0)) &&
-      (Old != NULL))
-  {
-    (VOID)Old->Delete (Old);
+  Status = Root->Open (Root, &Old, (CHAR16 *)Path, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
+  if (Status == EFI_SUCCESS) {
+    if (Old == NULL) {
+      return EFI_DEVICE_ERROR;
+    }
+
+    Status = Old->Delete (Old);
+    if (Status != EFI_SUCCESS) {
+      return Status;
+    }
+  } else if (Status != EFI_NOT_FOUND) {
+    return Status;
   }
 
   Status = Root->Open (
@@ -496,16 +514,16 @@ WriteEspFileAtomicSlot (
                    0
                    );
   if (EFI_ERROR (Status) || (File == NULL)) {
-    return Status;
+    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
   }
 
   Written = 0;
   while (Written < Len) {
     UINTN  Chunk = Len - Written;
     Status = File->Write (File, &Chunk, (VOID *)(Buf + Written));
-    if (EFI_ERROR (Status) || (Chunk == 0)) {
+    if ((Status != EFI_SUCCESS) || (Chunk == 0)) {
       File->Close (File);
-      return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
+      return (Status != EFI_SUCCESS) ? Status : EFI_DEVICE_ERROR;
     }
 
     Written += Chunk;
@@ -513,6 +531,259 @@ WriteEspFileAtomicSlot (
 
   Status = File->Flush (File);
   File->Close (File);
+  return Status;
+}
+
+STATIC
+BOOLEAN
+ProbeAuthVarsSlot (
+  IN  EFI_FILE_PROTOCOL     *Root,
+  IN  CONST CHAR16          *Path,
+  OUT AURA_AUTHVARS_HEADER  *OutHdr
+  )
+{
+  EFI_STATUS            Status;
+  EFI_FILE_PROTOCOL     *File = NULL;
+  EFI_FILE_INFO         *Info = NULL;
+  UINTN                 InfoSize;
+  UINT64                FileSize;
+  UINTN                 ExpectedSize;
+  UINT8                 *Buf;
+  UINTN                 TotalRead;
+  AURA_AUTHVARS_HEADER  Hdr;
+  UINT32                ExpectedHdrCrc;
+  UINT32                ExpectedPayCrc;
+
+  ZeroMem (OutHdr, sizeof (*OutHdr));
+  ExpectedSize = sizeof (AURA_AUTHVARS_HEADER) + AURA_AUTHVARS_STORE_SIZE;
+
+  Status = Root->Open (Root, &File, (CHAR16 *)Path, EFI_FILE_MODE_READ, 0);
+  if (EFI_ERROR (Status) || (File == NULL)) {
+    return FALSE;
+  }
+
+  InfoSize = sizeof (EFI_FILE_INFO) + 256u;
+  Info     = AllocateZeroPool (InfoSize);
+  if (Info == NULL) {
+    File->Close (File);
+    return FALSE;
+  }
+
+  Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
+  if (Status == EFI_BUFFER_TOO_SMALL) {
+    FreePool (Info);
+    Info = AllocateZeroPool (InfoSize);
+    if (Info == NULL) {
+      File->Close (File);
+      return FALSE;
+    }
+
+    Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
+  }
+
+  if (EFI_ERROR (Status)) {
+    FreePool (Info);
+    File->Close (File);
+    return FALSE;
+  }
+
+  FileSize = Info->FileSize;
+  FreePool (Info);
+  if (FileSize != (UINT64)ExpectedSize) {
+    File->Close (File);
+    return FALSE;
+  }
+
+  Buf = AllocatePool (ExpectedSize);
+  if (Buf == NULL) {
+    File->Close (File);
+    return FALSE;
+  }
+
+  TotalRead = 0;
+  while (TotalRead < ExpectedSize) {
+    UINTN  Chunk = ExpectedSize - TotalRead;
+    Status = File->Read (File, &Chunk, Buf + TotalRead);
+    if (EFI_ERROR (Status) || (Chunk == 0)) {
+      FreePool (Buf);
+      File->Close (File);
+      return FALSE;
+    }
+
+    TotalRead += Chunk;
+  }
+
+  File->Close (File);
+
+  CopyMem (&Hdr, Buf, sizeof (Hdr));
+  if ((Hdr.Magic != AURA_AUTHVARS_MAGIC) ||
+      (Hdr.Version != AURA_AUTHVARS_VERSION) ||
+      (Hdr.StoreSize != AURA_AUTHVARS_STORE_SIZE))
+  {
+    FreePool (Buf);
+    return FALSE;
+  }
+
+  ExpectedHdrCrc = AuraSecBootCrc32 (
+                     (CONST UINT8 *)&Hdr,
+                     (UINT32)OFFSET_OF (AURA_AUTHVARS_HEADER, HeaderCrc32)
+                     );
+  if (ExpectedHdrCrc != Hdr.HeaderCrc32) {
+    FreePool (Buf);
+    return FALSE;
+  }
+
+  ExpectedPayCrc = AuraSecBootCrc32 (Buf + sizeof (AURA_AUTHVARS_HEADER), AURA_AUTHVARS_STORE_SIZE);
+  FreePool (Buf);
+  if (ExpectedPayCrc != Hdr.PayloadCrc32) {
+    return FALSE;
+  }
+
+  CopyMem (OutHdr, &Hdr, sizeof (Hdr));
+  return TRUE;
+}
+
+STATIC
+VOID
+ProbeExistingAuthVarsSlots (
+  IN EFI_FILE_PROTOCOL  *Root
+  )
+{
+  AURA_AUTHVARS_HEADER  HdrA;
+  AURA_AUTHVARS_HEADER  HdrB;
+  BOOLEAN               ValidA;
+  BOOLEAN               ValidB;
+
+  ValidA = ProbeAuthVarsSlot (Root, APPLE_ESP_AUTHVARS_SLOT_A_PATH, &HdrA);
+  ValidB = ProbeAuthVarsSlot (Root, APPLE_ESP_AUTHVARS_SLOT_B_PATH, &HdrB);
+
+  if (ValidA && (!ValidB || (HdrA.Generation >= HdrB.Generation))) {
+    mAuthVarsActiveSlot     = APPLE_ESP_NVRAM_SLOT_A;
+    mAuthVarsGeneration     = HdrA.Generation;
+    mAuthVarsLastPayloadCrc = HdrA.PayloadCrc32;
+    mHasAuthVarsOnEsp       = TRUE;
+    DEBUG ((
+      DEBUG_INFO,
+      "AppleEspNvram: authvars slot A active gen=%Lu crc=0x%08x\n",
+      mAuthVarsGeneration,
+      mAuthVarsLastPayloadCrc
+      ));
+  } else if (ValidB) {
+    mAuthVarsActiveSlot     = APPLE_ESP_NVRAM_SLOT_B;
+    mAuthVarsGeneration     = HdrB.Generation;
+    mAuthVarsLastPayloadCrc = HdrB.PayloadCrc32;
+    mHasAuthVarsOnEsp       = TRUE;
+    DEBUG ((
+      DEBUG_INFO,
+      "AppleEspNvram: authvars slot B active gen=%Lu crc=0x%08x\n",
+      mAuthVarsGeneration,
+      mAuthVarsLastPayloadCrc
+      ));
+  } else {
+    mAuthVarsActiveSlot     = APPLE_ESP_NVRAM_SLOT_NONE;
+    mAuthVarsGeneration     = 0;
+    mAuthVarsLastPayloadCrc = 0;
+    mHasAuthVarsOnEsp       = FALSE;
+  }
+}
+
+STATIC
+EFI_STATUS
+FlushAuthVarsStoreToEsp (
+  IN  EFI_FILE_PROTOCOL  *Root,
+  OUT BOOLEAN            *OutWrote
+  )
+{
+  UINT64                       StoreAddr;
+  UINT32                       StoreSize;
+  CONST VARIABLE_STORE_HEADER  *StoreHdr;
+  UINT32                       PayloadCrc;
+  UINT64                       NextGen;
+  APPLE_ESP_NVRAM_SLOT         TargetSlot;
+  CONST CHAR16                 *TargetPath;
+  UINTN                        TotalLen;
+  UINT8                        *Blob;
+  AURA_AUTHVARS_HEADER         Hdr;
+  EFI_STATUS                   Status;
+
+  *OutWrote = FALSE;
+
+  StoreAddr = PcdGet64 (PcdEmuVariableNvStoreReserved);
+  StoreSize = PcdGet32 (PcdVariableStoreSize);
+  if ((StoreAddr == 0ULL) || (StoreSize != AURA_AUTHVARS_STORE_SIZE)) {
+    // Ordinary NVRAM may still have been saved on a platform without
+    // an authenticated store. Warn callers that need both stores.
+    return EFI_WARN_WRITE_FAILURE;
+  }
+
+  StoreHdr = (CONST VARIABLE_STORE_HEADER *)(UINTN)StoreAddr;
+  if (!CompareGuid (&StoreHdr->Signature, &gEfiAuthenticatedVariableGuid) ||
+      (StoreHdr->Size != StoreSize) ||
+      (StoreHdr->Format != VARIABLE_STORE_FORMATTED) ||
+      (StoreHdr->State != VARIABLE_STORE_HEALTHY))
+  {
+    return EFI_COMPROMISED_DATA;
+  }
+
+  PayloadCrc = AuraSecBootCrc32 ((CONST UINT8 *)(UINTN)StoreAddr, StoreSize);
+  if (mHasAuthVarsOnEsp && (PayloadCrc == mAuthVarsLastPayloadCrc)) {
+    return EFI_SUCCESS;
+  }
+
+  NextGen = mAuthVarsGeneration + 1ULL;
+  if (NextGen == 0ULL) {
+    NextGen = 1ULL;
+  }
+
+  ZeroMem (&Hdr, sizeof (Hdr));
+  Hdr.Magic        = AURA_AUTHVARS_MAGIC;
+  Hdr.Version      = AURA_AUTHVARS_VERSION;
+  Hdr.Generation   = NextGen;
+  Hdr.StoreSize    = StoreSize;
+  Hdr.PayloadCrc32 = PayloadCrc;
+  Hdr.Reserved     = 0u;
+  Hdr.HeaderCrc32  = AuraSecBootCrc32 (
+                       (CONST UINT8 *)&Hdr,
+                       (UINT32)OFFSET_OF (AURA_AUTHVARS_HEADER, HeaderCrc32)
+                       );
+
+  TotalLen = sizeof (AURA_AUTHVARS_HEADER) + StoreSize;
+  Blob     = AllocatePool (TotalLen);
+  if (Blob == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  CopyMem (Blob, &Hdr, sizeof (Hdr));
+  CopyMem (Blob + sizeof (Hdr), (CONST VOID *)(UINTN)StoreAddr, StoreSize);
+
+  TargetSlot = (mAuthVarsActiveSlot == APPLE_ESP_NVRAM_SLOT_A)
+               ? APPLE_ESP_NVRAM_SLOT_B
+               : APPLE_ESP_NVRAM_SLOT_A;
+  TargetPath = (TargetSlot == APPLE_ESP_NVRAM_SLOT_A)
+               ? APPLE_ESP_AUTHVARS_SLOT_A_PATH
+               : APPLE_ESP_AUTHVARS_SLOT_B_PATH;
+
+  Status = WriteEspFileAtomicSlot (Root, TargetPath, Blob, TotalLen);
+  FreePool (Blob);
+
+  if (Status == EFI_SUCCESS) {
+    mAuthVarsActiveSlot     = TargetSlot;
+    mAuthVarsGeneration     = NextGen;
+    mAuthVarsLastPayloadCrc = PayloadCrc;
+    mHasAuthVarsOnEsp       = TRUE;
+    *OutWrote               = TRUE;
+    DEBUG ((
+      DEBUG_INFO,
+      "AppleEspNvram: flushed authvars slot %a gen=%Lu (%u bytes, crc=0x%08x)\n",
+      (TargetSlot == APPLE_ESP_NVRAM_SLOT_A) ? "A" : "B",
+      NextGen,
+      (UINT32)TotalLen,
+      PayloadCrc
+      ));
+  } else {
+    DEBUG ((DEBUG_WARN, "AppleEspNvram: authvars flush to %s failed: %r\n", TargetPath, Status));
+  }
+
   return Status;
 }
 
@@ -614,6 +885,7 @@ AppleEspNvramLoad (
 
   (VOID)ReadEspFileBounded (Root, APPLE_ESP_NVRAM_SLOT_A_PATH, &BufA, &LenA);
   (VOID)ReadEspFileBounded (Root, APPLE_ESP_NVRAM_SLOT_B_PATH, &BufB, &LenB);
+  ProbeExistingAuthVarsSlots (Root);
   Root->Close (Root);
 
   Slot = AppleEspNvramSelectSlot (BufA, LenA, BufB, LenB, &Gen, &PayCrc);
@@ -980,49 +1252,62 @@ AppleEspNvramFlush (
   }
 
   //
-  // Skip flash write when canonical payload CRC32 is unchanged and a valid
-  // snapshot already exists on ESP.
+  // Skip nvram_{a,b}.bin write when canonical payload CRC32 is unchanged and a
+  // valid snapshot already exists on ESP, but still persist raw 512 KiB
+  // authenticated variable store (\EFI\Aurora\authvars_{a,b}.bin) if dirty.
   //
-  if (mHasSnapshotOnEsp && (PayloadCrc == mLastFlushedPayloadCrc)) {
-    FreePool (Blob);
+  {
+    BOOLEAN     WroteNvram    = FALSE;
+    BOOLEAN     WroteAuthVars = FALSE;
+    EFI_STATUS  AuthStatus;
+
+    if (mHasSnapshotOnEsp && (PayloadCrc == mLastFlushedPayloadCrc)) {
+      FreePool (Blob);
+      Status = EFI_SUCCESS;
+    } else {
+      TargetSlot = (mActiveSlot == APPLE_ESP_NVRAM_SLOT_A)
+                   ? APPLE_ESP_NVRAM_SLOT_B
+                   : APPLE_ESP_NVRAM_SLOT_A;
+      TargetPath = (TargetSlot == APPLE_ESP_NVRAM_SLOT_A)
+                   ? APPLE_ESP_NVRAM_SLOT_A_PATH
+                   : APPLE_ESP_NVRAM_SLOT_B_PATH;
+
+      Status = WriteEspFileAtomicSlot (Root, TargetPath, Blob, BlobSize);
+      FreePool (Blob);
+
+      if (Status == EFI_SUCCESS) {
+        mActiveSlot            = TargetSlot;
+        mGeneration            = NextGen;
+        mLastFlushedPayloadCrc = PayloadCrc;
+        mHasSnapshotOnEsp      = TRUE;
+        WroteNvram             = TRUE;
+
+        DEBUG ((
+          DEBUG_INFO,
+          "AppleEspNvram: flushed slot %a gen=%Lu (%u vars, %u bytes, crc=0x%08x, part=%u guid=%g)\n",
+          (TargetSlot == APPLE_ESP_NVRAM_SLOT_A) ? "A" : "B",
+          (UINT64)NextGen,
+          (UINT32)Persisted,
+          (UINT32)BlobSize,
+          (UINT32)PayloadCrc,
+          mBoundPartitionNumber,
+          &mBoundPartitionGuid
+          ));
+      } else {
+        DEBUG ((DEBUG_WARN, "AppleEspNvram: flush to %s failed: %r\n", TargetPath, Status));
+      }
+    }
+
+    AuthStatus = FlushAuthVarsStoreToEsp (Root, &WroteAuthVars);
     Root->Close (Root);
-    mFlushing = FALSE;
-    return EFI_SUCCESS;
-  }
 
-  TargetSlot = (mActiveSlot == APPLE_ESP_NVRAM_SLOT_A)
-               ? APPLE_ESP_NVRAM_SLOT_B
-               : APPLE_ESP_NVRAM_SLOT_A;
-  TargetPath = (TargetSlot == APPLE_ESP_NVRAM_SLOT_A)
-               ? APPLE_ESP_NVRAM_SLOT_A_PATH
-               : APPLE_ESP_NVRAM_SLOT_B_PATH;
-
-  Status = WriteEspFileAtomicSlot (Root, TargetPath, Blob, BlobSize);
-  FreePool (Blob);
-  Root->Close (Root);
-
-  if (!EFI_ERROR (Status)) {
-    mActiveSlot            = TargetSlot;
-    mGeneration            = NextGen;
-    mLastFlushedPayloadCrc = PayloadCrc;
-    mHasSnapshotOnEsp      = TRUE;
-    if (WroteToEsp != NULL) {
+    if ((WroteToEsp != NULL) && (WroteNvram || WroteAuthVars)) {
       *WroteToEsp = TRUE;
     }
 
-    DEBUG ((
-      DEBUG_INFO,
-      "AppleEspNvram: flushed slot %a gen=%Lu (%u vars, %u bytes, crc=0x%08x, part=%u guid=%g)\n",
-      (TargetSlot == APPLE_ESP_NVRAM_SLOT_A) ? "A" : "B",
-      (UINT64)NextGen,
-      (UINT32)Persisted,
-      (UINT32)BlobSize,
-      (UINT32)PayloadCrc,
-      mBoundPartitionNumber,
-      &mBoundPartitionGuid
-      ));
-  } else {
-    DEBUG ((DEBUG_WARN, "AppleEspNvram: flush to %s failed: %r\n", TargetPath, Status));
+    if (!EFI_ERROR (Status) && (AuthStatus != EFI_SUCCESS)) {
+      Status = AuthStatus;
+    }
   }
 
   mFlushing = FALSE;

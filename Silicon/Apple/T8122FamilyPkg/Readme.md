@@ -8,17 +8,21 @@ owned by hand.
 
 ## Status
 
-**UNVERIFIED.** No machine in this family has been booted. Everything below is
-what the device tree states.
+**J613 (16GB) boots Windows 11 with this firmware.** J433, J434, J504 and J615
+are UNVERIFIED. Values below come from the device tree unless marked; "log" is a
+public m1n1 boot log of a 16GB J613 (Board-ID 0x30) and "ADT" the public macOS
+27.3 J613 device tree.
 
 ## What the tree gave us
 
 | | |
 |---|---|
-| DRAM base | `0x800000000` |
+| DRAM base | `0x10000000000` (log; the tree's `0x800000000` is a placeholder) |
 | UART0 | `0x2A1200000` |
 | Interrupt controller | `0x2D1000000` (apple,t8122-aic3) |
-| MMIO windows | 3 |
+| AIC3 geometry | 1600/4096 IRQs, 1/8 dies, strides 0 (log) |
+| Boot CPU | UID 4, cluster 1 P-core 0 (log) |
+| MMIO windows | 5 (two Type-C windows from the ADT) |
 | PCIe root complexes | 1 |
 
 | cluster | cores | type | UIDs | L2 |
@@ -28,12 +32,13 @@ what the device tree states.
 
 ## What still needs hardware
 
-1. **CSRT / AIC geometry.** IRQ counts and register strides are read off the
-   controller at runtime, not declared anywhere. See `AcpiTables/CSRT.aslc`.
-   Windows' AIC HAL extension needs it; UEFI does not.
-2. **Which core boots.** Assumed UID 0.
-3. **Boot-args and ADT pointers.** Placed at the offset both proven families
-   use; must be confirmed against m1n1 on this silicon.
+1. **CSRT.** J613's is in `Platform/J613BoardPkg`, and Windows runs with it.
+   The other boards have none: each needs its own board ID and USB aliases.
+2. **Boot-args, ADT and SEC stack.** At the offsets the proven families use,
+   which need more than 12GB of DRAM and work on a 16GB J613. 8GB machines need
+   different ones.
+3. **SART version.** The J613 ADT says 3. `PcdAppleSartVersion` is still the
+   generated 2; no module reads it.
 4. **The bin.** The core count above is the die. `AcpiPlatformDxe` trims the
    MADT to what the live ADT reports, so a smaller machine is handled, but the
    PPTT is not trimmed.

@@ -95,8 +95,10 @@
 #define NTASI_ANS_REG_UNKNOWN_CTRL       0x24008u /* nvme.c:45, cleared nvme.c:352 */
 #define NTASI_ANS_UNKCTRL_PRP_NULL_CHECK (1u << 11) /* nvme.c:46 */
 
-#define NTASI_ANS_REG_LINEAR_SQ_CTRL 0x24908u /* nvme.c:42, set nvme.c:351 */
-#define NTASI_ANS_LINEAR_SQ_EN       (1u << 0) /* nvme.c:43 */
+#define NTASI_ANS_REG_LINEAR_SQ_CTRL       0x24908u /* nvme.c:42, set nvme.c:351 */
+#define NTASI_ANS_REG_LINEAR_SQ_CTRL_T8152 0x2813cu /* T8152 nvme-secure-reg-layout */
+#define NTASI_ANS_LINEAR_SQ_EN             (1u << 0) /* nvme.c:43 */
+#define NTASI_ANS_T8152_QUEUE_REG_SHIFT    0x4000u   /* T8152 secure reg layout shift */
 
 #define NTASI_ANS_REG_DB_LINEAR_ASQ  0x2490cu /* nvme.c:49, written nvme.c:235 */
 #define NTASI_ANS_REG_DB_LINEAR_IOSQ 0x24910u /* nvme.c:50, written nvme.c:237 */
@@ -164,6 +166,10 @@ struct ntasi_ans_hw {
     bool max_pend_cmds_ctrl_present;
     /* Newer ANS uses the standard BAR's +0x1200..+0x1210 queue window. */
     bool secure_io_queue_registers;
+    /* T8152 nvme-secure-reg-layout shifts ASQ/ACQ/AQA/secure-IOQ regs by +0x4000. */
+    uint32_t queue_reg_shift;
+    /* Non-zero overrides NTASI_ANS_REG_LINEAR_SQ_CTRL (e.g. 0x2813c on T8152). */
+    uint32_t linear_sq_ctrl_offset;
 };
 
 extern const struct ntasi_ans_hw ntasi_ans_hw_t8015;
@@ -171,6 +177,7 @@ extern const struct ntasi_ans_hw ntasi_ans_hw_t8103;
 extern const struct ntasi_ans_hw ntasi_ans_hw_t603x;
 extern const struct ntasi_ans_hw ntasi_ans_hw_t604x;
 extern const struct ntasi_ans_hw ntasi_ans_hw_t8142;
+extern const struct ntasi_ans_hw ntasi_ans_hw_t8152;
 
 /* ------------------------------------------------------------------ */
 /* Queue entry layouts (nvme.c:68-106, 119-121)                        */

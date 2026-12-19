@@ -920,6 +920,56 @@ EFI_STATUS EFIAPI MemoryPeim(IN EFI_PHYSICAL_ADDRESS UefiMemoryBase, IN UINT64 U
   //
   J804M1CheckBootHandoff (UefiMemoryBase, UefiMemorySize);
   J804M1ReserveFromAdt (UefiMemoryBase, UefiMemorySize, FdTop, AppendedReservationSize);
+#if defined(J804_UNIFIED_ACPI)
+  //
+  // Unified 4-tier J804 MTP SCM-over-RTKit carveout (8 MiB at PcdAppleMtpStagingBase:
+  // TX ring, RX ring, wake ring, and 1 MiB firmware staging/telemetry window).
+  // Reserve when /chosen/aura,windows-mtp-disabled is 0 or absent, and verify it
+  // does not overlap the UEFI region.
+  //
+  if (FixedPcdGet64 (PcdAppleMtpStagingBase) != 0) {
+    dt_node_t  *ChosenNode = dt_get ("/chosen");
+    BOOLEAN    ReserveMtp  = TRUE;
+
+    if (ChosenNode != NULL) {
+      UINTN       PropLen  = 0;
+      CONST VOID  *PropPtr = dt_node_prop (ChosenNode, "aura,windows-mtp-disabled", &PropLen);
+
+      if (PropPtr != NULL) {
+        UINT32  Disabled = 1;
+
+        if (PropLen != sizeof (Disabled)) {
+          DEBUG ((DEBUG_ERROR, "MemoryInitPeiLib: malformed aura,windows-mtp-disabled (len=%lu)\n", (UINT64)PropLen));
+          return EFI_COMPROMISED_DATA;
+        }
+
+        CopyMem (&Disabled, PropPtr, sizeof (Disabled));
+        if (Disabled == 1) {
+          ReserveMtp = FALSE;
+        } else if (Disabled != 0) {
+          DEBUG ((DEBUG_ERROR, "MemoryInitPeiLib: invalid aura,windows-mtp-disabled (%u)\n", Disabled));
+          return EFI_COMPROMISED_DATA;
+        }
+      }
+    }
+
+    if (ReserveMtp) {
+      UINT64  MtpBase = FixedPcdGet64 (PcdAppleMtpStagingBase);
+      UINT64  MtpTop  = MtpBase + 0x800000ULL;
+      UINT64  UefiTop = MAX (UefiMemoryBase + UefiMemorySize, SystemMemoryTop);
+
+      if ((MtpBase < UefiTop) && (MtpTop > UefiMemoryBase)) {
+        DEBUG ((DEBUG_ERROR, "MemoryInitPeiLib: MTP carveout 0x%lx..0x%lx overlaps UEFI region\n", MtpBase, MtpTop));
+        J804M1Stop (J804_M1_ERROR_UEFI_REGION_OVERLAP);
+      }
+
+      J804M1PunchHole (MtpBase, MtpTop);
+      DEBUG ((DEBUG_INFO, "MemoryInitPeiLib: reserved J804 MTP SCM carveout 0x%lx..0x%lx\n", MtpBase, MtpTop));
+    } else {
+      DEBUG ((DEBUG_INFO, "MemoryInitPeiLib: MTP disabled by Aura; skipping J804 MTP carveout\n"));
+    }
+  }
+#endif
 #else
   // Launcher bounds ADT to 2 MiB and checks these fixed destinations.
   ReserveMemoryRegion (FixedPcdGet64 (PcdBootArgsPointer), 0x4000);
@@ -1036,7 +1086,7 @@ VOID BuildVirtualMemoryMap(OUT ARM_MEMORY_REGION_DESCRIPTOR **VirtualMemoryMap)
   // AIC3 and DockChannel only. No unported PCIe/USB MMIO is exposed.
   MAP_DEVICE_RANGE (0x301000000ULL, 0x1cc000);
   MAP_DEVICE_RANGE (0x308128000ULL, 0x8000);
-#if defined(J873_WINDOWS) || defined(J804_WINDOWS_VUART)
+#if defined(J873_WINDOWS) || defined(J804_WINDOWS_VUART) || defined(J804_UNIFIED_ACPI)
   // The Windows carrier emulates this UART; never access its physical block.
   MAP_DEVICE_RANGE (0x331200000ULL, 0x4000);
 #endif
@@ -1045,6 +1095,19 @@ VOID BuildVirtualMemoryMap(OUT ARM_MEMORY_REGION_DESCRIPTOR **VirtualMemoryMap)
   // reset library when it runs at EL2 with no carrier above it. Under the
   // carrier (EL1) resets go through PSCI and this page is never touched.
   MAP_DEVICE_RANGE (0x3082b0000ULL, 0x4000);
+#endif
+#if defined(J804_UNIFIED_ACPI)
+  // Unified 4-tier J804 DXE drivers (AppleNANDStorageDxe, AppleUsbTypeCBringupDxe,
+  // VirtualRealTimeClockLib) access verified T8152 PMGR/SPMI/ANS/MTP/ATC blocks.
+  MAP_DEVICE_RANGE (0x300700000ULL, 0xD0000);   // pmgr-child reg[0]
+  MAP_DEVICE_RANGE (0x308280000ULL, 0x80000);   // pmgr-child reg[1] (NUB)
+  MAP_DEVICE_RANGE (0x308900000ULL, 0x110000);  // nub-spmi-a0 + nub-spmi-a1
+  MAP_DEVICE_RANGE (0x314700000ULL, 0x20000);   // mtp ASCWrap-v8 post-office
+  MAP_DEVICE_RANGE (0x316000000ULL, 0x30000);   // ans ASCWrap-v8 post-office
+  MAP_DEVICE_RANGE (0x321600000ULL, 0x74000);   // ans ASC wrapper
+  MAP_DEVICE_RANGE (0x325C50000ULL, 0xC000);    // sart-ans v4
+  MAP_DEVICE_RANGE (0x325CC0000ULL, 0x60000);   // ans NVMe + NVMMU
+  MAP_DEVICE_RANGE (0x408000000ULL, 0xC000000); // ATC1 + ATC3 USB-C/USB4 blocks
 #endif
 
 #undef MAP_DEVICE_RANGE

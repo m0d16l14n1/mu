@@ -30,12 +30,14 @@
   DebugLib
   DevicePathLib
   MemoryAllocationLib
+  PcdLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
   UefiLib
   UefiRuntimeServicesTableLib
 
 [Guids]
+  gEfiAuthenticatedVariableGuid
   gEfiEventBeforeExitBootServicesGuid
   gEfiEventExitBootServicesGuid
   gEfiEventReadyToBootGuid
@@ -49,6 +51,10 @@
   gEfiPartitionInfoProtocolGuid                  ## CONSUMES
   gEfiResetNotificationProtocolGuid              ## CONSUMES
   gEfiSimpleFileSystemProtocolGuid               ## CONSUMES
+
+[Pcd]
+  gEfiMdeModulePkgTokenSpaceGuid.PcdEmuVariableNvStoreReserved  ## CONSUMES
+  gEfiMdeModulePkgTokenSpaceGuid.PcdVariableStoreSize           ## CONSUMES
 
 [Depex]
   gEfiVariableArchProtocolGuid AND gEfiVariableWriteArchProtocolGuid

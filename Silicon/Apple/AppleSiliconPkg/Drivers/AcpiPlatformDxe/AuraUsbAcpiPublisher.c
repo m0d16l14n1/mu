@@ -20,6 +20,7 @@
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
+#include <Drivers/AppleAnsPmgrDomain.h>
 #include <Protocol/AuroraUsb4Policy.h>
 
 #include "AuraUsbAcpiPublisher.h"
@@ -82,11 +83,14 @@ typedef struct {
 
   CONST CHAR8                 *TypecOemTableId;
   CONST CHAR8                 *TypecHid;
+  CONST CHAR8                 *TypecCid; /* Optional _CID for generic ADT boards */
   CONST CHAR8                 *Usb4OemTableId;
   CONST CHAR8                 *Usb4Hid;
+  CONST CHAR8                 *Usb4Cid;  /* Optional _CID for generic ADT boards */
 
   UINT64                      AtcPortBase;
   UINT64                      AtcPortStride;
+  UINT64                      PortAtcBase[AURA_USB_MAX_PORTS_CAP]; /* Optional per-port override (0 => Base + p*Stride) */
   UINT32                      Axi2afAliasPort; /* 0xFF if none */
   UINT64                      Axi2afAliasIpa;
 
@@ -115,6 +119,26 @@ typedef struct {
   CONST TUNABLE_SPEC          *ApciecTunables;
   UINTN                       ApciecTunableCount;
   UINT32                      DartTunableRegSize;
+
+  /* Optional per-port absolute MMIO tables populated from live ADT when
+   * UseDynamicPortWindows is TRUE (zero stride assumptions across SoCs). */
+  BOOLEAN                     UseDynamicPortWindows;
+  AURA_USB_MMIO_WINDOW        DynTypecPortMmio[AURA_USB_MAX_PORTS_CAP][7];
+  AURA_USB_MMIO_WINDOW        DynUsb4PortMmio[AURA_USB_MAX_PORTS_CAP][15];
+  UINT64                      DynEcamBase[AURA_USB_MAX_PORTS_CAP];
+  /* Optional PMGR / CIO-reset metadata for AURA_USBC_SEC_HW_DESC. */
+  BOOLEAN                     HasDynPmgrLayout;
+  UINT32                      DynPmgrPortStride;
+  UINT32                      DynPmgrCioSubOff;
+  UINT32                      DynPmgrPcieSubOff;
+  UINT32                      DynPmgrCioUsbSubOff;
+  UINT8                       DynPmgrPortSlot[AURA_USB_MAX_PORTS_CAP];
+  BOOLEAN                     HasDynCioReset;
+  UINT32                      DynCioResetReg;
+  UINT8                       DynCioReqStride;
+  UINT8                       DynCioBusyBaseBit;
+  UINT8                       DynCioBusyStride;
+  UINT32                      DynCioPreBusyMask;
 } AURA_USB_BOARD_DESC;
 
 /* ATCPHY tunable table matching Aura src/kboot_atc.c atc_tunables_t8122[]. */
@@ -227,6 +251,32 @@ STATIC CONST AURA_USB_PORT_WINDOW  mT8142TypecPortWindows[] = {
   { 0x02800000ULL, 0x04000ULL, FALSE }, /* usb2_evt (digital) */
   { 0x02A84000ULL, 0x04000ULL, FALSE }, /* pipehandler */
   { 0x02200000ULL, 0x04000ULL, FALSE }, /* drd_cfg */
+};
+
+STATIC CONST AURA_USB_PORT_WINDOW  mT8152TypecPortWindows[] = {
+  { 0x03000000ULL, 0x58000ULL, FALSE }, /* core + dpxbar + lpdptx */
+  { 0x00000000ULL, 0x08000ULL, TRUE  }, /* axi2af */
+  { 0x00020000ULL, 0x04000ULL, FALSE }, /* lioa */
+  { 0x02418000ULL, 0x04000ULL, FALSE }, /* usb2phy (atc-phy reg[0]) */
+  { 0x02410000ULL, 0x04000ULL, FALSE }, /* usb2_evt (usb-drd reg[5]) */
+  { 0x02448000ULL, 0x04000ULL, FALSE }, /* pipehandler (atc-phy reg[1]) */
+  { 0x02440000ULL, 0x04000ULL, FALSE }, /* drd_cfg (usb-drd reg[1]) */
+};
+
+STATIC CONST AURA_USB_MMIO_WINDOW  mT8152Usb4PortWindows[] = {
+  { 0x01F00000ULL, 0x100000ULL }, /* 0: acio NHI (Type 7) */
+  { 0x01AC0000ULL, 0x00C000ULL }, /* 1: acio RC (top + hbw + lbw) */
+  { 0x01E44000ULL, 0x004000ULL }, /* 2: acio pcie_adapter */
+  { 0x01C80000ULL, 0x004000ULL }, /* 3: acio aux / router_ap_fw */
+  { 0x01100000ULL, 0x004000ULL }, /* 4: acio-cpu cpu */
+  { 0x01178000ULL, 0x004000ULL }, /* 5: acio-cpu mbox (acio-cpu reg[0]) */
+  { 0x01080000ULL, 0x026000ULL }, /* 6: acio SRAM */
+  { 0x01A80000ULL, 0x00C000ULL }, /* 7: dart-acio (Gen3 DART) */
+  { 0x04034000ULL, 0x004000ULL }, /* 8: apciec RC */
+  { 0x04020000ULL, 0x008000ULL }, /* 9: apciec port0 */
+  { 0x04038000ULL, 0x004000ULL }, /* 10: apciec fabric */
+  { 0x0402C000ULL, 0x004000ULL }, /* 11: apciec ltssm */
+  { 0x04000000ULL, 0x00C000ULL }, /* 12: dart-apciec (Gen3 DART) */
 };
 
 STATIC CONST AURA_USB_PORT_WINDOW  mJ516cTypecPortWindows[] = {
@@ -441,8 +491,8 @@ STATIC CONST AURA_USB_BOARD_DESC  mUsbBoards[] = {
     .MaxSections          = 128U,
     .TypecOemTableId      = "J514TYPC",
     .TypecHid             = "AURA6038",
-    .Usb4OemTableId       = NULL,
-    .Usb4Hid              = NULL,
+    .Usb4OemTableId       = "J514USB4",
+    .Usb4Hid              = "AURA6039",
     .AtcPortBase          = 0x0000000700000000ULL,
     .AtcPortStride        = 0x0000000400000000ULL,
     /* Stage-2 alias set up by Aura hv.c so Port 2 axi2af avoids vGIC GICD @ 0xF00000000. */
@@ -458,21 +508,93 @@ STATIC CONST AURA_USB_BOARD_DESC  mUsbBoards[] = {
     .TypecPortWindowCount = ARRAY_SIZE (mJ516cTypecPortWindows),
     .TypecIrqs            = { 509U, 511U },
     .TypecIrqCount        = 2U,
-    .Usb4PreHandoffMmio   = { { 0ULL, 0ULL }, { 0ULL, 0ULL }, { 0ULL, 0ULL } },
-    .Usb4PostHandoffMmio  = { 0ULL, 0ULL },
-    .Usb4PortWindows      = NULL,
-    .Usb4PortWindowCount  = 0U,
-    .EcamBase             = 0ULL,
-    .EcamStride           = 0ULL,
-    .EcamMapSize          = 0ULL,
-    .Usb4PortIrqs         = { { 0U }, { 0U }, { 0U }, { 0U } },
+    .Usb4PreHandoffMmio   = {
+      { 0x0000000350780000ULL, 0x00004000ULL }, /* CIO_RESET (pmgr_cio, reg @ +0x8) */
+      { 0x0000000350700518ULL, 0x00000030ULL }, /* PMGR_ATC_CIO (ATC0..2_PCIE/CIO) */
+      { 0x0000000350700570ULL, 0x00000030ULL }, /* PMGR_ATC_CIO_SUB (ATC0..2_CIO_PCIE/USB) */
+    },
+    .Usb4PostHandoffMmio  = { 0x0000000374824000ULL, 0x00004000ULL }, /* AOP_GPIO0 */
+    .Usb4PortWindows      = mJ516cUsb4PortWindows,
+    .Usb4PortWindowCount  = ARRAY_SIZE (mJ516cUsb4PortWindows),
+    .EcamBase             = 0x0000000730000000ULL,
+    .EcamStride           = 0x0000000400000000ULL,
+    .EcamMapSize          = 0x01000000ULL,
+    .Usb4PortIrqs         = {
+      { 987U, 986U, 985U, 984U, 983U, 982U, 981U },
+      { 980U, 979U, 978U, 977U, 976U, 975U, 974U },
+      { 973U, 970U, 969U, 968U, 967U, 966U, 965U },
+      { 0U },
+    },
     .Apciec0MsiGsivBase   = 0U,
     .HasLioaTunable       = FALSE,
-    .AcioTunables         = NULL,
-    .AcioTunableCount     = 0U,
-    .ApciecTunables       = NULL,
-    .ApciecTunableCount   = 0U,
+    .AcioTunables         = mAcioV1Tunables,
+    .AcioTunableCount     = ARRAY_SIZE (mAcioV1Tunables),
+    .ApciecTunables       = mApciecV1Tunables,
+    .ApciecTunableCount   = ARRAY_SIZE (mApciecV1Tunables),
     .DartTunableRegSize   = 0x04000U,
+  },
+  {
+    /* J804 (Mac18,1 / T8152 / M6 MacBook Pro 14-inch).
+     * Ports present on J804: 0 (proxy), 1 (left-front), 3 (right-side); port 2 is absent.
+     * Opt-in via /chosen/aura,windows-usb-j804-v1 so legacy carrier D4 boots remain unaffected. */
+    .ChipId               = 0x8152U,
+    .BoardId              = 0x22U,
+    .BoardName            = "J804",
+    .PolicyChosenProp     = "aura,windows-usb-j804-v1",
+    .MaxPorts             = 4U,
+    .MaxSections          = 128U,
+    .TypecOemTableId      = "J804TYPC",
+    .TypecHid             = "AURA8158",
+    .Usb4OemTableId       = "J804USB4",
+    .Usb4Hid              = "AURA8159",
+    .AtcPortBase          = 0x0000000400000000ULL,
+    .AtcPortStride        = 0x0000000008000000ULL,
+    /* Live J804 ADT: atc-phy0=0x400..., atc-phy1=0x408..., atc-phy3=0x410... */
+    .PortAtcBase          = {
+      0x0000000400000000ULL,
+      0x0000000408000000ULL,
+      0ULL,
+      0x0000000410000000ULL,
+    },
+    .Axi2afAliasPort      = 0xFFU,
+    .Axi2afAliasIpa       = 0ULL,
+    .TypecPreHandoffMmio  = {
+      { 0x0000000308908000ULL, 0x00004000ULL }, /* NUB_SPMI_A0 */
+      { 0x0000000308290100ULL, 0x00000100ULL }, /* PMGR_NUB_USBC (ATC0..3_USB_AON/USB) */
+      { 0x0000000300700960ULL, 0x00000060ULL }, /* PMGR_ATC_COMMON (ATC0/1/3_COMMON) */
+    },
+    .TypecPostHandoffMmio = { 0x0000000308A08000ULL, 0x00004000ULL }, /* NUB_SPMI_A1 */
+    .TypecPortWindows     = mT8152TypecPortWindows,
+    .TypecPortWindowCount = ARRAY_SIZE (mT8152TypecPortWindows),
+    .TypecIrqs            = { 682U, 684U },
+    .TypecIrqCount        = 2U,
+    .Usb4PreHandoffMmio   = {
+      { 0x0000000300780000ULL, 0x00004000ULL }, /* CIO_RESET */
+      { 0x0000000300700F60ULL, 0x000000C0ULL }, /* PMGR_ATC_CIO (ATC0/1/3_PCIE/CIO) */
+      { 0x0000000300701300ULL, 0x000000C0ULL }, /* PMGR_ATC_CIO_SUB (ATC0/1/3_CIO_PCIE/USB) */
+    },
+    .Usb4PostHandoffMmio  = { 0x0000000310824000ULL, 0x00004000ULL }, /* AOP_GPIO0 */
+    .Usb4PortWindows      = mT8152Usb4PortWindows,
+    .Usb4PortWindowCount  = ARRAY_SIZE (mT8152Usb4PortWindows),
+    .EcamBase             = 0x0000001C50000000ULL,
+    .EcamStride           = 0x0000000010000000ULL,
+    .EcamMapSize          = 0x01000000ULL,
+    /* Matched to T8152J804Topology.h / CSRT.aslc aliases:
+     *   port 1: tx0=987(1712), rx0=986(1700), dart-acio=985(1727), dart-apciec=984(1681)
+     *   port 3: tx0=983(1854), rx0=982(1842), dart-acio=981(1869), dart-apciec=980(1823) */
+    .Usb4PortIrqs         = {
+      { 0U },
+      { 987U, 986U, 985U, 984U, 985U, 987U, 986U },
+      { 0U },
+      { 983U, 982U, 981U, 980U, 981U, 983U, 982U },
+    },
+    .Apciec0MsiGsivBase   = 0U,
+    .HasLioaTunable       = TRUE,
+    .AcioTunables         = mAcioV2Tunables,
+    .AcioTunableCount     = ARRAY_SIZE (mAcioV2Tunables),
+    .ApciecTunables       = mApciecV2Tunables,
+    .ApciecTunableCount   = ARRAY_SIZE (mApciecV2Tunables),
+    .DartTunableRegSize   = 0x0C000U,
   },
 };
 
@@ -498,6 +620,8 @@ typedef struct {
 } AURA_USB4_POLICY_STATE;
 
 STATIC AURA_USB4_POLICY_STATE  mUsb4PolicyState;
+STATIC AURA_USB_BOARD_DESC     mDynUsbBoard;
+STATIC CHAR8                   mDynUsbBoardName[24];
 
 STATIC
 VOID
@@ -515,7 +639,11 @@ ExtractApciecRanges (
   UINTN         i;
 
   ZeroMem (OutWin, sizeof (*OutWin));
-  OutWin->EcamBase = Board->EcamBase + (UINT64)PortIndex * Board->EcamStride;
+  if (Board->UseDynamicPortWindows && (PortIndex < AURA_USB_MAX_PORTS_CAP)) {
+    OutWin->EcamBase = Board->DynEcamBase[PortIndex];
+  } else {
+    OutWin->EcamBase = Board->EcamBase + (UINT64)PortIndex * Board->EcamStride;
+  }
   OutWin->EcamSize = Board->EcamMapSize;
 
   AsciiSPrint (NodeName, sizeof (NodeName), "apciec%u", PortIndex);
@@ -856,6 +984,19 @@ ReadHpmUsid (
 }
 
 STATIC
+UINT64
+BoardPortAtcBase (
+  IN CONST AURA_USB_BOARD_DESC  *Board,
+  IN UINT32                     PortIndex
+  )
+{
+  if ((PortIndex < AURA_USB_MAX_PORTS_CAP) && (Board->PortAtcBase[PortIndex] != 0ULL)) {
+    return Board->PortAtcBase[PortIndex];
+  }
+  return Board->AtcPortBase + (UINT64)PortIndex * Board->AtcPortStride;
+}
+
+STATIC
 EFI_STATUS
 InstallTypecSsdt (
   IN EFI_ACPI_TABLE_PROTOCOL    *AcpiTable,
@@ -884,6 +1025,10 @@ InstallTypecSsdt (
   if (EFI_ERROR (Status)) { goto Done; }
   Status = AmlCodeGenNameString ("_HID", Board->TypecHid, Dev, NULL);
   if (EFI_ERROR (Status)) { goto Done; }
+  if (Board->TypecCid != NULL) {
+    Status = AmlCodeGenNameString ("_CID", Board->TypecCid, Dev, NULL);
+    if (EFI_ERROR (Status)) { goto Done; }
+  }
   Status = AmlCodeGenNameInteger ("_UID", 0, Dev, NULL);
   if (EFI_ERROR (Status)) { goto Done; }
   Status = AmlCodeGenNameInteger ("_CCA", 1, Dev, NULL);
@@ -907,20 +1052,32 @@ InstallTypecSsdt (
 
   /* Per-guest-port resources, in bitmask order. */
   for (p = 0; p < Board->MaxPorts; p++) {
-    UINT64  PortBase = Board->AtcPortBase + (UINT64)p * Board->AtcPortStride;
+    UINT64  PortBase = BoardPortAtcBase (Board, p);
     if ((GuestPortMask & (1U << p)) == 0) {
       continue;
     }
-    for (i = 0; i < Board->TypecPortWindowCount; i++) {
-      UINT64  WinBase = PortBase + Board->TypecPortWindows[i].Offset;
-      if (Board->TypecPortWindows[i].IsAxi2af &&
-          (p == Board->Axi2afAliasPort) &&
-          (Board->Axi2afAliasIpa != 0))
-      {
-        WinBase = Board->Axi2afAliasIpa;
+    if (Board->UseDynamicPortWindows) {
+      for (i = 0; i < Board->TypecPortWindowCount; i++) {
+        Status = AddMmioRes (
+                   Crs,
+                   Board->DynTypecPortMmio[p][i].Base,
+                   Board->DynTypecPortMmio[p][i].Size,
+                   FALSE
+                   );
+        if (EFI_ERROR (Status)) { goto Done; }
       }
-      Status = AddMmioRes (Crs, WinBase, Board->TypecPortWindows[i].Size, FALSE);
-      if (EFI_ERROR (Status)) { goto Done; }
+    } else {
+      for (i = 0; i < Board->TypecPortWindowCount; i++) {
+        UINT64  WinBase = PortBase + Board->TypecPortWindows[i].Offset;
+        if (Board->TypecPortWindows[i].IsAxi2af &&
+            (p == Board->Axi2afAliasPort) &&
+            (Board->Axi2afAliasIpa != 0))
+        {
+          WinBase = Board->Axi2afAliasIpa;
+        }
+        Status = AddMmioRes (Crs, WinBase, Board->TypecPortWindows[i].Size, FALSE);
+        if (EFI_ERROR (Status)) { goto Done; }
+      }
     }
   }
 
@@ -999,6 +1156,10 @@ InstallUsb4Ssdt (
   if (EFI_ERROR (Status)) { goto Done; }
   Status = AmlCodeGenNameString ("_HID", Board->Usb4Hid, Dev, NULL);
   if (EFI_ERROR (Status)) { goto Done; }
+  if (Board->Usb4Cid != NULL) {
+    Status = AmlCodeGenNameString ("_CID", Board->Usb4Cid, Dev, NULL);
+    if (EFI_ERROR (Status)) { goto Done; }
+  }
   Status = AmlCodeGenNameInteger ("_UID", 0, Dev, NULL);
   if (EFI_ERROR (Status)) { goto Done; }
   Status = AmlCodeGenNameInteger ("_CCA", 1, Dev, NULL);
@@ -1022,26 +1183,40 @@ InstallUsb4Ssdt (
 
   /* Per-guest-port resources, in bitmask order (ATC windows + ECAM). */
   for (p = 0; p < Board->MaxPorts; p++) {
-    UINT64  PortBase = Board->AtcPortBase + (UINT64)p * Board->AtcPortStride;
+    UINT64  PortBase = BoardPortAtcBase (Board, p);
     if ((GuestPortMask & (1U << p)) == 0) {
       continue;
     }
-    for (i = 0; i < Board->Usb4PortWindowCount; i++) {
+    if (Board->UseDynamicPortWindows) {
+      for (i = 0; i < Board->Usb4PortWindowCount; i++) {
+        Status = AddMmioRes (
+                   Crs,
+                   Board->DynUsb4PortMmio[p][i].Base,
+                   Board->DynUsb4PortMmio[p][i].Size,
+                   FALSE
+                   );
+        if (EFI_ERROR (Status)) { goto Done; }
+      }
+      Status = AddMmioRes (Crs, Board->DynEcamBase[p], Board->EcamMapSize, FALSE);
+      if (EFI_ERROR (Status)) { goto Done; }
+    } else {
+      for (i = 0; i < Board->Usb4PortWindowCount; i++) {
+        Status = AddMmioRes (
+                   Crs,
+                   PortBase + Board->Usb4PortWindows[i].Base,
+                   Board->Usb4PortWindows[i].Size,
+                   FALSE
+                   );
+        if (EFI_ERROR (Status)) { goto Done; }
+      }
       Status = AddMmioRes (
                  Crs,
-                 PortBase + Board->Usb4PortWindows[i].Base,
-                 Board->Usb4PortWindows[i].Size,
+                 Board->EcamBase + (UINT64)p * Board->EcamStride,
+                 Board->EcamMapSize,
                  FALSE
                  );
       if (EFI_ERROR (Status)) { goto Done; }
     }
-    Status = AddMmioRes (
-               Crs,
-               Board->EcamBase + (UINT64)p * Board->EcamStride,
-               Board->EcamMapSize,
-               FALSE
-               );
-    if (EFI_ERROR (Status)) { goto Done; }
   }
 
   for (p = 0; p < Board->MaxPorts; p++) {
@@ -1206,13 +1381,698 @@ FindUsbBoardDescriptor (
   return NULL;
 }
 
+STATIC
+BOOLEAN
+ReadHpmBusAndUsid (
+  IN  UINT32  PortIndex,
+  OUT UINT8   *BusOut,
+  OUT UINT8   *UsidOut
+  )
+{
+  CHAR8        Path[40];
+  UINTN        Len = 0;
+  CONST UINT8  *Reg;
+
+  AsciiSPrint (Path, sizeof (Path), "/arm-io/nub-spmi-a0/hpm%u", PortIndex);
+  Reg = dt_get_prop (Path, "reg", &Len);
+  if ((Reg != NULL) && (Len >= 1) && (Reg[0] != 0) && (Reg[0] != 0xFFU)) {
+    *BusOut  = 0U;
+    *UsidOut = Reg[0];
+    return TRUE;
+  }
+  AsciiSPrint (Path, sizeof (Path), "/arm-io/nub-spmi-a1/hpm%u", PortIndex);
+  Reg = dt_get_prop (Path, "reg", &Len);
+  if ((Reg != NULL) && (Len >= 1) && (Reg[0] != 0) && (Reg[0] != 0xFFU)) {
+    *BusOut  = 1U;
+    *UsidOut = Reg[0];
+    return TRUE;
+  }
+  *BusOut  = 0U;
+  *UsidOut = 0xFFU;
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+ReadNodeIrqAt (
+  IN  dt_node_t  *Node,
+  IN  UINT32     Index,
+  OUT UINT32     *IrqOut
+  )
+{
+  UINTN         Len = 0;
+  CONST UINT32  *Irqs;
+
+  if ((Node == NULL) || (IrqOut == NULL)) {
+    return FALSE;
+  }
+  Irqs = (CONST UINT32 *)dt_node_prop (Node, "interrupts", &Len);
+  if ((Irqs == NULL) || (Len < ((UINTN)Index + 1U) * sizeof (UINT32))) {
+    return FALSE;
+  }
+  if ((Irqs[Index] == 0U) || (Irqs[Index] >= 1020U)) {
+    return FALSE;
+  }
+  *IrqOut = Irqs[Index];
+  return TRUE;
+}
+
+STATIC
+VOID
+PopulateAdtHwDesc (
+  IN  CONST AURA_USB_BOARD_DESC  *Board,
+  IN  UINT32                     GuestPortMask,
+  OUT AURA_USBC_ADT_HW_DESC      *Desc
+  )
+{
+  UINT32     p;
+  dt_node_t  *AopNode;
+  UINT64     AopPa = 0;
+  UINT64     AopSz = 0;
+  UINT8      DcpExtMask = 0;
+  UINT32     DcpExtCount = 0;
+
+  (VOID)GuestPortMask;
+  ZeroMem (Desc, sizeof (*Desc));
+  Desc->Version      = AURA_USBC_HW_DESC_VERSION;
+  Desc->SpmiBusCount = (Board->TypecPostHandoffMmio.Size != 0) ? 2U : 1U;
+
+  if (Board->HasLioaTunable) {
+    Desc->Flags |= AURA_USBC_HW_DESC_FLAG_HAS_LIOA;
+  }
+  if (Board->AcioTunables == mAcioV1Tunables) {
+    Desc->Flags |= AURA_USBC_HW_DESC_FLAG_ACIO_V1;
+  }
+  if (Board->Usb4PostHandoffMmio.Size != 0) {
+    Desc->Flags |= AURA_USBC_HW_DESC_FLAG_HAS_AOP_CRS;
+  }
+
+  for (p = 0; p < AURA_USB4_MAX_POLICY_PORTS; p++) {
+    CHAR8        NodeName[24];
+    dt_node_t    *Node;
+    CONST VOID   *Prop;
+    UINTN        Len = 0;
+
+    (VOID)ReadHpmBusAndUsid (p, &Desc->HpmBus[p], &Desc->HpmUsid[p]);
+
+    Desc->LstxPins[p] = 0xFFFFFFFFU;
+    AsciiSPrint (NodeName, sizeof (NodeName), "acio%u", p);
+    Node = dt_get (NodeName);
+    if (Node != NULL) {
+      Prop = dt_node_prop (Node, "gpio-lstx", &Len);
+      if ((Prop != NULL) && (Len >= sizeof (UINT32))) {
+        CopyMem (&Desc->LstxPins[p], Prop, sizeof (UINT32));
+      }
+    }
+
+    AsciiSPrint (NodeName, sizeof (NodeName), "dcpext%u", p);
+    if (dt_get (NodeName) != NULL) {
+      DcpExtMask |= (UINT8)(1U << p);
+      DcpExtCount++;
+    }
+  }
+
+  Desc->DcpExtMask = DcpExtMask;
+  if ((DcpExtCount > 0) && (Board->ChipId != 0x8152U)) {
+    BOOLEAN  IsT8142Xbar = (Board->ChipId == 0x8142U) || (Board->ChipId == 0x6050U);
+    Desc->Flags       |= AURA_USBC_HW_DESC_FLAG_DP_ALT_MODE;
+    Desc->DpXbarKind   = IsT8142Xbar ? 2U : 1U;
+    Desc->DpXbarOffset = 0x4C000U;
+    for (p = 0; p < AURA_USB4_MAX_POLICY_PORTS; p++) {
+      if (IsT8142Xbar) {
+        /* T8142/T6050 crossbar encodes dcpext{k} as 2*(k+1) -> 2, 4, 6, 8. */
+        Desc->DpXbarState[p] = (p < DcpExtCount) ? (UINT8)(2U * (p + 1U)) : 0U;
+      } else if (Board->ChipId == 0x8122U) {
+        Desc->DpXbarState[p] = (p < 2U) ? 2U : 0U;
+      } else {
+        /* T603x/T8132/T604x crossbar encodes dcpext{k} as 2*(p % DcpExtCount). */
+        Desc->DpXbarState[p] = (UINT8)(2U * (p % DcpExtCount));
+      }
+    }
+  }
+
+  AopNode = dt_get ("/arm-io/aop-gpio0");
+  if (AopNode == NULL) {
+    AopNode = dt_get ("/arm-io/aop-gpio");
+  }
+  if ((AopNode != NULL) && (dt_node_reg (AopNode, 0, &AopPa, &AopSz) == 0) && (AopSz != 0)) {
+    Desc->AopGpioPa   = AopPa;
+    Desc->AopGpioSize = (UINT32)AopSz;
+  }
+
+  if (Board->HasDynPmgrLayout) {
+    Desc->Flags           |= AURA_USBC_HW_DESC_FLAG_PMGR_LAYOUT;
+    Desc->PmgrPortStride   = Board->DynPmgrPortStride;
+    Desc->PmgrCioSubOff    = Board->DynPmgrCioSubOff;
+    Desc->PmgrPcieSubOff   = Board->DynPmgrPcieSubOff;
+    Desc->PmgrCioUsbSubOff = Board->DynPmgrCioUsbSubOff;
+    CopyMem (Desc->PmgrPortSlot, Board->DynPmgrPortSlot, sizeof (Desc->PmgrPortSlot));
+  }
+  if (Board->HasDynCioReset) {
+    Desc->Flags         |= AURA_USBC_HW_DESC_FLAG_CIO_RESET;
+    Desc->CioResetReg    = Board->DynCioResetReg;
+    Desc->CioReqStride   = Board->DynCioReqStride;
+    Desc->CioBusyBaseBit = Board->DynCioBusyBaseBit;
+    Desc->CioBusyStride  = Board->DynCioBusyStride;
+    Desc->CioPreBusyMask = Board->DynCioPreBusyMask;
+  }
+}
+
+STATIC
+BOOLEAN
+ResolvePmgrSpan (
+  IN  CONST UINT64  *Addrs,
+  IN  UINTN         Count,
+  IN  UINT64        MinSize,
+  IN  UINT64        MaxSpan,
+  OUT UINT64        *BaseOut,
+  OUT UINT64        *SizeOut
+  )
+{
+  UINT64  MinAddr = MAX_UINT64;
+  UINT64  MaxAddr = 0;
+  UINTN   Found   = 0;
+  UINTN   i;
+  UINT64  Span;
+
+  for (i = 0; i < Count; i++) {
+    if (Addrs[i] == 0ULL) {
+      continue;
+    }
+    if (Addrs[i] < MinAddr) { MinAddr = Addrs[i]; }
+    if (Addrs[i] > MaxAddr) { MaxAddr = Addrs[i]; }
+    Found++;
+  }
+  if (Found == 0) {
+    return FALSE;
+  }
+  Span = (MaxAddr - MinAddr) + 0x10ULL;
+  if (Span < MinSize) {
+    Span = MinSize;
+  }
+  Span = (Span + 0xFULL) & ~0xFULL;
+  if (Span > MaxSpan) {
+    return FALSE;
+  }
+  *BaseOut = MinAddr;
+  *SizeOut = Span;
+  return TRUE;
+}
+
+STATIC
+BOOLEAN
+BuildDynamicUsbBoardFromAdt (
+  IN  UINT32               ChipId,
+  IN  UINT32               BoardId,
+  IN  UINT32               RequestedProxyUsb4Mask,
+  OUT AURA_USB_BOARD_DESC  *OutBoard
+  )
+{
+  dt_node_t  *SpmiA0;
+  dt_node_t  *SpmiA1;
+  UINT64     Base = 0;
+  UINT64     Size = 0;
+  UINT32     Irq0 = 0;
+  UINT32     Irq1 = 0;
+  UINT32     ActiveMask = 0;
+  UINT32     MaxPortFound = 0;
+  UINT32     p;
+  BOOLEAN    AnyLioa = FALSE;
+  UINT64     NubPmgrAddrs[AURA_USB_MAX_PORTS_CAP * 2];
+  UINTN      NubPmgrCount = 0;
+  UINT64     CommonPmgrAddrs[AURA_USB_MAX_PORTS_CAP];
+  UINTN      CommonPmgrCount = 0;
+  UINT64     Axi2afPort2Alias = 0;
+  CONST VOID *AliasProp;
+  UINTN      AliasLen = 0;
+
+  ZeroMem (OutBoard, sizeof (*OutBoard));
+
+  /* Dynamic Ace3 SPMI USB-C requires /arm-io/nub-spmi-a0 (M3/M4/M5/M6 family).
+   * Older CD3217 I2C Macs (M1/M2) lack nub-spmi-a0 and return cleanly here. */
+  SpmiA0 = dt_get ("/arm-io/nub-spmi-a0");
+  if ((SpmiA0 == NULL) || (dt_node_reg (SpmiA0, 0, &Base, &Size) != 0) || (Size == 0)) {
+    return FALSE;
+  }
+  if (!ReadNodeIrqAt (SpmiA0, 1, &Irq0) && !ReadNodeIrqAt (SpmiA0, 0, &Irq0)) {
+    return FALSE;
+  }
+  OutBoard->TypecPreHandoffMmio[0].Base = Base;
+  OutBoard->TypecPreHandoffMmio[0].Size = Size;
+  OutBoard->TypecIrqs[0]                = Irq0;
+  OutBoard->TypecIrqCount               = 1U;
+
+  SpmiA1 = dt_get ("/arm-io/nub-spmi-a1");
+  if ((SpmiA1 != NULL) && (dt_node_reg (SpmiA1, 0, &Base, &Size) == 0) && (Size != 0)) {
+    if (ReadNodeIrqAt (SpmiA1, 1, &Irq1) || ReadNodeIrqAt (SpmiA1, 0, &Irq1)) {
+      OutBoard->TypecPostHandoffMmio.Base = Base;
+      OutBoard->TypecPostHandoffMmio.Size = Size;
+      OutBoard->TypecIrqs[1]              = Irq1;
+      OutBoard->TypecIrqCount             = 2U;
+    }
+  }
+
+  AliasProp = dt_get_prop ("/chosen", "aura,axi2af-port2-alias", &AliasLen);
+  if ((AliasProp != NULL) && (AliasLen == sizeof (Axi2afPort2Alias))) {
+    CopyMem (&Axi2afPort2Alias, AliasProp, sizeof (Axi2afPort2Alias));
+  }
+
+  /* Scan active guest USB-C ports and extract per-port apertures via dt_node_reg(). */
+  for (p = 0; p < AURA_USB_MAX_PORTS_CAP; p++) {
+    CHAR8      PhyName[16];
+    CHAR8      DrdName[16];
+    CHAR8      AcioName[16];
+    dt_node_t  *PhyNode;
+    dt_node_t  *DrdNode;
+    dt_node_t  *AcioNode;
+    UINT64     CoreBase = 0, CoreSz = 0;
+    UINT64     Axi2afBase = 0, Axi2afSz = 0;
+    UINT64     Usb2PhyBase = 0, Usb2PhySz = 0;
+    UINT64     PhyReg1Base = 0, PhyReg1Sz = 0;
+    UINT64     DrdReg1Base = 0, DrdReg1Sz = 0;
+    UINT64     DrdReg3Base = 0, DrdReg3Sz = 0;
+    UINT64     DrdReg4Base = 0, DrdReg4Sz = 0;
+    UINT64     DrdReg5Base = 0, DrdReg5Sz = 0;
+    UINT64     Usb2EvtBase = 0, PipeBase = 0;
+    UINTN      LioaLen = 0;
+    INTN       RegIdx;
+    CHAR8      DomName[24];
+    UINT64     DomAddr = 0;
+
+    AsciiSPrint (PhyName, sizeof (PhyName), "atc-phy%u", p);
+    AsciiSPrint (DrdName, sizeof (DrdName), "usb-drd%u", p);
+    AsciiSPrint (AcioName, sizeof (AcioName), "acio%u", p);
+    PhyNode  = dt_get (PhyName);
+    DrdNode  = dt_get (DrdName);
+    AcioNode = dt_get (AcioName);
+
+    if (PhyNode == NULL) {
+      continue;
+    }
+    if ((DrdNode == NULL) &&
+        (((RequestedProxyUsb4Mask & (1U << p)) == 0) || (AcioNode == NULL)))
+    {
+      continue;
+    }
+
+    if ((dt_node_reg (PhyNode, 3, &CoreBase, &CoreSz) != 0) ||
+        (dt_node_reg (PhyNode, 0, &Usb2PhyBase, &Usb2PhySz) != 0) ||
+        (dt_node_reg (PhyNode, 1, &PhyReg1Base, &PhyReg1Sz) != 0))
+    {
+      continue;
+    }
+
+    /* Locate axi2af aperture: last reg[] entry on atc-phy{p} whose base sits
+     * below CoreBase and is 1 MiB aligned (covers both 0x1000000 and 0x8000 sizes). */
+    for (RegIdx = 31; RegIdx >= 4; RegIdx--) {
+      UINT64  Rb = 0, Rs = 0;
+      if ((dt_node_reg (PhyNode, (UINT32)RegIdx, &Rb, &Rs) == 0) &&
+          (Rb < CoreBase) && ((Rb & 0xFFFFFULL) == 0ULL))
+      {
+        Axi2afBase = Rb;
+        Axi2afSz   = 0x8000ULL;
+        break;
+      }
+    }
+    if (Axi2afBase == 0ULL) {
+      continue;
+    }
+
+    /* Never publish an MMIO range colliding with Aura's vGIC GICD IPA (0xF00000000). */
+    if (Axi2afBase == 0x0000000F00000000ULL) {
+      if ((p == 2U) && (Axi2afPort2Alias != 0ULL)) {
+        Axi2afBase = Axi2afPort2Alias;
+      } else {
+        DEBUG ((DEBUG_WARN, "Aura USB-C ADT: skipping port %u (axi2af collides with vGIC GICD @ 0xF00000000)\n", p));
+        continue;
+      }
+    }
+
+    if (DrdNode != NULL) {
+      if (dt_node_reg (DrdNode, 1, &DrdReg1Base, &DrdReg1Sz) != 0) {
+        continue;
+      }
+      (VOID)dt_node_reg (DrdNode, 3, &DrdReg3Base, &DrdReg3Sz);
+      (VOID)dt_node_reg (DrdNode, 4, &DrdReg4Base, &DrdReg4Sz);
+      (VOID)dt_node_reg (DrdNode, 5, &DrdReg5Base, &DrdReg5Sz);
+      if ((DrdReg4Base != 0ULL) && (PhyReg1Base == DrdReg4Base) && (DrdReg3Base != 0ULL)) {
+        /* T8122/T603x/T8132/T604x/T8142/T6050 register layout */
+        Usb2EvtBase = DrdReg4Base;
+        PipeBase    = DrdReg3Base;
+      } else if (DrdReg5Base != 0ULL) {
+        /* T8152/M6+ layout: atc-phy reg[1] = pipehandler, usb-drd reg[5] = usb2_evt */
+        PipeBase    = PhyReg1Base;
+        Usb2EvtBase = DrdReg5Base;
+      } else {
+        continue;
+      }
+    } else {
+      /* Proxy USB4-only port: usb-drd stripped, derive from atc-phy base offsets. */
+      Usb2EvtBase = PhyReg1Base;
+      PipeBase    = Usb2PhyBase - 0xC000ULL;
+      DrdReg1Base = Axi2afBase + 0x02200000ULL;
+    }
+
+    if (dt_node_prop (PhyNode, "tunable_ATCAXI2AF_LIOA_IOA", &LioaLen) != NULL) {
+      AnyLioa = TRUE;
+    }
+
+    /* Resolve PMGR USB-C domains for this port. */
+    AsciiSPrint (DomName, sizeof (DomName), "ATC%u_USB_AON", p);
+    if (!EFI_ERROR (AppleAnsPmgrResolveDomainEx ("Aura USB ACPI", DomName, TRUE, &DomAddr))) {
+      NubPmgrAddrs[NubPmgrCount++] = DomAddr;
+    }
+    AsciiSPrint (DomName, sizeof (DomName), "ATC%u_USB", p);
+    if (!EFI_ERROR (AppleAnsPmgrResolveDomainEx ("Aura USB ACPI", DomName, TRUE, &DomAddr))) {
+      NubPmgrAddrs[NubPmgrCount++] = DomAddr;
+    }
+    AsciiSPrint (DomName, sizeof (DomName), "ATC%u_COMMON", p);
+    if (!EFI_ERROR (AppleAnsPmgrResolveDomainEx ("Aura USB ACPI", DomName, TRUE, &DomAddr))) {
+      CommonPmgrAddrs[CommonPmgrCount++] = DomAddr;
+    }
+
+    /* Populate TYPC per-port window template (LIOA inserted below once AnyLioa finalized). */
+    OutBoard->DynTypecPortMmio[p][0].Base = CoreBase;
+    OutBoard->DynTypecPortMmio[p][0].Size = 0x58000ULL;
+    OutBoard->DynTypecPortMmio[p][1].Base = Axi2afBase;
+    OutBoard->DynTypecPortMmio[p][1].Size = Axi2afSz;
+    OutBoard->DynTypecPortMmio[p][2].Base = Axi2afBase + 0x20000ULL; /* lioa slot */
+    OutBoard->DynTypecPortMmio[p][2].Size = 0x4000ULL;
+    OutBoard->DynTypecPortMmio[p][3].Base = Usb2PhyBase;
+    OutBoard->DynTypecPortMmio[p][3].Size = 0x4000ULL;
+    OutBoard->DynTypecPortMmio[p][4].Base = Usb2EvtBase;
+    OutBoard->DynTypecPortMmio[p][4].Size = 0x4000ULL;
+    OutBoard->DynTypecPortMmio[p][5].Base = PipeBase;
+    OutBoard->DynTypecPortMmio[p][5].Size = 0x4000ULL;
+    OutBoard->DynTypecPortMmio[p][6].Base = DrdReg1Base;
+    OutBoard->DynTypecPortMmio[p][6].Size = 0x4000ULL;
+
+    ActiveMask  |= (1U << p);
+    MaxPortFound = p + 1U;
+  }
+
+  if (ActiveMask == 0U) {
+    return FALSE;
+  }
+
+  if (!ResolvePmgrSpan (NubPmgrAddrs, NubPmgrCount, 0x40ULL, 0x400ULL,
+                        &OutBoard->TypecPreHandoffMmio[1].Base,
+                        &OutBoard->TypecPreHandoffMmio[1].Size) ||
+      !ResolvePmgrSpan (CommonPmgrAddrs, CommonPmgrCount, 0x10ULL, 0x200ULL,
+                        &OutBoard->TypecPreHandoffMmio[2].Base,
+                        &OutBoard->TypecPreHandoffMmio[2].Size))
+  {
+    return FALSE;
+  }
+
+  /* Compact TYPC per-port windows if no LIOA aperture exists on this SoC (6 vs 7/port). */
+  if (!AnyLioa) {
+    for (p = 0; p < MaxPortFound; p++) {
+      if ((ActiveMask & (1U << p)) == 0U) {
+        continue;
+      }
+      OutBoard->DynTypecPortMmio[p][2] = OutBoard->DynTypecPortMmio[p][3];
+      OutBoard->DynTypecPortMmio[p][3] = OutBoard->DynTypecPortMmio[p][4];
+      OutBoard->DynTypecPortMmio[p][4] = OutBoard->DynTypecPortMmio[p][5];
+      OutBoard->DynTypecPortMmio[p][5] = OutBoard->DynTypecPortMmio[p][6];
+    }
+    OutBoard->TypecPortWindowCount = 6U;
+  } else {
+    OutBoard->TypecPortWindowCount = 7U;
+  }
+
+  AsciiSPrint (mDynUsbBoardName, sizeof (mDynUsbBoardName), "ADT-%04x-%02x", ChipId, BoardId);
+  OutBoard->ChipId                = ChipId;
+  OutBoard->BoardId               = BoardId;
+  OutBoard->BoardName             = mDynUsbBoardName;
+  OutBoard->PolicyChosenProp      = NULL;
+  OutBoard->MaxPorts              = MaxPortFound;
+  OutBoard->MaxSections           = 128U;
+  OutBoard->TypecOemTableId       = "ADTTYPC0";
+  OutBoard->TypecHid              = "AURAUSBC";
+  OutBoard->TypecCid              = AnyLioa ? "AURA8158" : "AURA6038";
+  OutBoard->Axi2afAliasPort       = 0xFFU;
+  OutBoard->HasLioaTunable        = AnyLioa;
+  OutBoard->UseDynamicPortWindows = TRUE;
+
+  /* Optionally enable dynamic USB4 publication only if every active port's
+   * ACIO/DART/APCIEC apertures, PMGR CIO domains, CIO reset, and <1020 IRQs resolve. */
+  {
+    BOOLEAN    Usb4Ok = TRUE;
+    BOOLEAN    IsAcioV1 = FALSE;
+    BOOLEAN    AcioVerSet = FALSE;
+    UINT64     CioPmgrAddrs[AURA_USB_MAX_PORTS_CAP * 2];
+    UINTN      CioPmgrCount = 0;
+    UINT64     CioSubPmgrAddrs[AURA_USB_MAX_PORTS_CAP * 2];
+    UINTN      CioSubPmgrCount = 0;
+    UINT64     PortPciePmgr[AURA_USB_MAX_PORTS_CAP] = { 0 };
+    UINT64     PortCioPmgr[AURA_USB_MAX_PORTS_CAP] = { 0 };
+    UINT64     PortCioPciePmgr[AURA_USB_MAX_PORTS_CAP] = { 0 };
+    UINT64     PortCioUsbPmgr[AURA_USB_MAX_PORTS_CAP] = { 0 };
+    dt_node_t  *AopNode;
+    dt_node_t  *CioResetNode;
+    UINT64     CioResetBase = 0, CioResetSz = 0;
+
+    for (p = 0; p < MaxPortFound; p++) {
+      CHAR8      Name[24];
+      dt_node_t  *Acio, *AcioCpu, *DartAcio, *Apciec, *DartApciec;
+      UINT64     B = 0, S = 0;
+      UINT64     CpuBase = 0, CpuSz = 0, MboxBase = 0, MboxSz = 0;
+      UINTN      PropLen = 0;
+      UINT32     IrqTx = 0, IrqRx = 0, IrqDartA = 0, IrqDartP = 0;
+      UINT32     IrqMbox = 0, IrqAp0 = 0, IrqAp1 = 0;
+
+      if ((ActiveMask & (1U << p)) == 0U) {
+        continue;
+      }
+
+      AsciiSPrint (Name, sizeof (Name), "acio%u", p);       Acio       = dt_get (Name);
+      AsciiSPrint (Name, sizeof (Name), "acio-cpu%u", p);   AcioCpu    = dt_get (Name);
+      AsciiSPrint (Name, sizeof (Name), "dart-acio%u", p);  DartAcio   = dt_get (Name);
+      AsciiSPrint (Name, sizeof (Name), "apciec%u", p);     Apciec     = dt_get (Name);
+      AsciiSPrint (Name, sizeof (Name), "dart-apciec%u", p);DartApciec = dt_get (Name);
+
+      if ((Acio == NULL) || (AcioCpu == NULL) || (DartAcio == NULL) ||
+          (Apciec == NULL) || (DartApciec == NULL))
+      {
+        Usb4Ok = FALSE;
+        break;
+      }
+
+      if (!AcioVerSet) {
+        IsAcioV1   = (dt_node_prop (Acio, "pcie_router_ap_fw", &PropLen) == NULL);
+        AcioVerSet = TRUE;
+      }
+
+      if ((dt_node_reg (AcioCpu, 0, &MboxBase, &MboxSz) != 0) ||
+          (dt_node_reg (AcioCpu, 1, &CpuBase, &CpuSz) != 0) ||
+          (CpuBase < 0x80000ULL))
+      {
+        Usb4Ok = FALSE;
+        break;
+      }
+
+      if (IsAcioV1) {
+        /* 15 windows per port (matches mJ516cUsb4PortWindows / HasAcioV1Layout). */
+        if ((dt_node_reg (Acio, 0, &OutBoard->DynUsb4PortMmio[p][0].Base, &OutBoard->DynUsb4PortMmio[p][0].Size) != 0) ||
+            (dt_node_reg (Acio, 1, &OutBoard->DynUsb4PortMmio[p][1].Base, &OutBoard->DynUsb4PortMmio[p][1].Size) != 0) ||
+            (dt_node_reg (Acio, 2, &B, &S) != 0) ||
+            (dt_node_reg (Acio, 5, &OutBoard->DynUsb4PortMmio[p][3].Base, &OutBoard->DynUsb4PortMmio[p][3].Size) != 0) ||
+            (dt_node_reg (DartAcio, 0, &OutBoard->DynUsb4PortMmio[p][7].Base, &OutBoard->DynUsb4PortMmio[p][7].Size) != 0) ||
+            (dt_node_reg (Apciec, 0, &OutBoard->DynEcamBase[p], &S) != 0) ||
+            (dt_node_reg (Apciec, 1, &OutBoard->DynUsb4PortMmio[p][8].Base, &OutBoard->DynUsb4PortMmio[p][8].Size) != 0) ||
+            (dt_node_reg (Apciec, 2, &OutBoard->DynUsb4PortMmio[p][9].Base, &OutBoard->DynUsb4PortMmio[p][9].Size) != 0) ||
+            (dt_node_reg (Apciec, 3, &OutBoard->DynUsb4PortMmio[p][10].Base, &OutBoard->DynUsb4PortMmio[p][10].Size) != 0) ||
+            (dt_node_reg (Apciec, 4, &OutBoard->DynUsb4PortMmio[p][11].Base, &OutBoard->DynUsb4PortMmio[p][11].Size) != 0) ||
+            (dt_node_reg (Apciec, 5, &OutBoard->DynUsb4PortMmio[p][12].Base, &OutBoard->DynUsb4PortMmio[p][12].Size) != 0) ||
+            (dt_node_reg (Apciec, 6, &OutBoard->DynUsb4PortMmio[p][13].Base, &OutBoard->DynUsb4PortMmio[p][13].Size) != 0) ||
+            (dt_node_reg (DartApciec, 0, &OutBoard->DynUsb4PortMmio[p][14].Base, &OutBoard->DynUsb4PortMmio[p][14].Size) != 0))
+        {
+          Usb4Ok = FALSE;
+          break;
+        }
+        OutBoard->DynUsb4PortMmio[p][2].Base = B;
+        OutBoard->DynUsb4PortMmio[p][2].Size = 0xC000ULL;
+        OutBoard->DynUsb4PortMmio[p][4].Base = CpuBase;
+        OutBoard->DynUsb4PortMmio[p][4].Size = CpuSz;
+        OutBoard->DynUsb4PortMmio[p][5].Base = MboxBase;
+        OutBoard->DynUsb4PortMmio[p][5].Size = MboxSz;
+        OutBoard->DynUsb4PortMmio[p][6].Base = CpuBase - 0x80000ULL;
+        OutBoard->DynUsb4PortMmio[p][6].Size = 0x26000ULL;
+      } else {
+        /* 13 windows per port (matches mT8142Usb4PortWindows / ACIO v2). */
+        if ((dt_node_reg (Acio, 0, &OutBoard->DynUsb4PortMmio[p][0].Base, &OutBoard->DynUsb4PortMmio[p][0].Size) != 0) ||
+            (dt_node_reg (Acio, 1, &B, &S) != 0) ||
+            (dt_node_reg (Acio, 4, &OutBoard->DynUsb4PortMmio[p][2].Base, &OutBoard->DynUsb4PortMmio[p][2].Size) != 0) ||
+            (dt_node_reg (Acio, 5, &OutBoard->DynUsb4PortMmio[p][3].Base, &OutBoard->DynUsb4PortMmio[p][3].Size) != 0) ||
+            (dt_node_reg (DartAcio, 0, &OutBoard->DynUsb4PortMmio[p][7].Base, &OutBoard->DynUsb4PortMmio[p][7].Size) != 0) ||
+            (dt_node_reg (Apciec, 0, &OutBoard->DynEcamBase[p], &S) != 0) ||
+            (dt_node_reg (Apciec, 1, &OutBoard->DynUsb4PortMmio[p][8].Base, &OutBoard->DynUsb4PortMmio[p][8].Size) != 0) ||
+            (dt_node_reg (Apciec, 2, &OutBoard->DynUsb4PortMmio[p][9].Base, &OutBoard->DynUsb4PortMmio[p][9].Size) != 0) ||
+            (dt_node_reg (Apciec, 3, &OutBoard->DynUsb4PortMmio[p][10].Base, &OutBoard->DynUsb4PortMmio[p][10].Size) != 0) ||
+            (dt_node_reg (Apciec, 4, &OutBoard->DynUsb4PortMmio[p][11].Base, &OutBoard->DynUsb4PortMmio[p][11].Size) != 0) ||
+            (dt_node_reg (DartApciec, 0, &OutBoard->DynUsb4PortMmio[p][12].Base, &OutBoard->DynUsb4PortMmio[p][12].Size) != 0))
+        {
+          Usb4Ok = FALSE;
+          break;
+        }
+        OutBoard->DynUsb4PortMmio[p][1].Base = B;
+        OutBoard->DynUsb4PortMmio[p][1].Size = 0xC000ULL;
+        OutBoard->DynUsb4PortMmio[p][4].Base = CpuBase;
+        OutBoard->DynUsb4PortMmio[p][4].Size = CpuSz;
+        OutBoard->DynUsb4PortMmio[p][5].Base = MboxBase;
+        OutBoard->DynUsb4PortMmio[p][5].Size = MboxSz;
+        OutBoard->DynUsb4PortMmio[p][6].Base = CpuBase - 0x80000ULL;
+        OutBoard->DynUsb4PortMmio[p][6].Size = 0x26000ULL;
+      }
+
+      /* Require valid GIC SPI range (<1020) for USB4 interrupts; AIC3 boards with
+       * raw IRQs >= 1020 without board CSRT aliases cleanly publish TYPC only. */
+      if (!ReadNodeIrqAt (Acio, 0, &IrqTx) ||
+          !ReadNodeIrqAt (Acio, 12, &IrqRx) ||
+          !ReadNodeIrqAt (DartAcio, 0, &IrqDartA) ||
+          !ReadNodeIrqAt (DartApciec, 0, &IrqDartP) ||
+          !ReadNodeIrqAt (AcioCpu, 0, &IrqMbox) ||
+          !ReadNodeIrqAt (Apciec, 0, &IrqAp0))
+      {
+        Usb4Ok = FALSE;
+        break;
+      }
+      if (!ReadNodeIrqAt (Apciec, 1, &IrqAp1)) {
+        IrqAp1 = IrqAp0;
+      }
+      OutBoard->Usb4PortIrqs[p][0] = IrqMbox;
+      OutBoard->Usb4PortIrqs[p][1] = IrqMbox;
+      OutBoard->Usb4PortIrqs[p][2] = IrqTx;
+      OutBoard->Usb4PortIrqs[p][3] = IrqRx;
+      OutBoard->Usb4PortIrqs[p][4] = IrqDartA;
+      OutBoard->Usb4PortIrqs[p][5] = IrqDartP;
+      OutBoard->Usb4PortIrqs[p][6] = IrqAp1;
+
+      AsciiSPrint (Name, sizeof (Name), "ATC%u_PCIE", p);
+      if (!EFI_ERROR (AppleAnsPmgrResolveDomainEx ("Aura USB4 ACPI", Name, TRUE, &PortPciePmgr[p]))) {
+        CioPmgrAddrs[CioPmgrCount++] = PortPciePmgr[p];
+      }
+      AsciiSPrint (Name, sizeof (Name), "ATC%u_CIO", p);
+      if (!EFI_ERROR (AppleAnsPmgrResolveDomainEx ("Aura USB4 ACPI", Name, TRUE, &PortCioPmgr[p]))) {
+        CioPmgrAddrs[CioPmgrCount++] = PortCioPmgr[p];
+      }
+      AsciiSPrint (Name, sizeof (Name), "ATC%u_CIO_PCIE", p);
+      if (!EFI_ERROR (AppleAnsPmgrResolveDomainEx ("Aura USB4 ACPI", Name, TRUE, &PortCioPciePmgr[p]))) {
+        CioSubPmgrAddrs[CioSubPmgrCount++] = PortCioPciePmgr[p];
+      }
+      AsciiSPrint (Name, sizeof (Name), "ATC%u_CIO_USB", p);
+      if (!EFI_ERROR (AppleAnsPmgrResolveDomainEx ("Aura USB4 ACPI", Name, TRUE, &PortCioUsbPmgr[p]))) {
+        CioSubPmgrAddrs[CioSubPmgrCount++] = PortCioUsbPmgr[p];
+      }
+    }
+
+    if (Usb4Ok) {
+      CioResetNode = dt_get ("/arm-io/cio-reset");
+      if ((CioResetNode != NULL) && (dt_node_reg (CioResetNode, 0, &CioResetBase, &CioResetSz) == 0) &&
+          (CioResetSz != 0))
+      {
+        OutBoard->Usb4PreHandoffMmio[0].Base = CioResetBase;
+        OutBoard->Usb4PreHandoffMmio[0].Size = CioResetSz;
+      } else {
+        /* Standard Apple Silicon CIO reset offset from main PMGR page */
+        UINT64  PmgrBase = OutBoard->TypecPreHandoffMmio[2].Base & ~0xFFFFFULL;
+        OutBoard->Usb4PreHandoffMmio[0].Base = PmgrBase + (IsAcioV1 ? 0x18000ULL : 0x80000ULL);
+        OutBoard->Usb4PreHandoffMmio[0].Size = 0x4000ULL;
+      }
+
+      if (!ResolvePmgrSpan (CioPmgrAddrs, CioPmgrCount, 0x20ULL, 0x200ULL,
+                            &OutBoard->Usb4PreHandoffMmio[1].Base,
+                            &OutBoard->Usb4PreHandoffMmio[1].Size) ||
+          !ResolvePmgrSpan (CioSubPmgrAddrs, CioSubPmgrCount, 0x20ULL, 0x200ULL,
+                            &OutBoard->Usb4PreHandoffMmio[2].Base,
+                            &OutBoard->Usb4PreHandoffMmio[2].Size))
+      {
+        Usb4Ok = FALSE;
+      }
+    }
+
+    if (Usb4Ok) {
+      AopNode = dt_get ("/arm-io/aop-gpio0");
+      if (AopNode == NULL) {
+        AopNode = dt_get ("/arm-io/aop-gpio");
+      }
+      if ((AopNode != NULL) && (dt_node_reg (AopNode, 0, &Base, &Size) == 0) && (Size != 0)) {
+        OutBoard->Usb4PostHandoffMmio.Base = Base;
+        OutBoard->Usb4PostHandoffMmio.Size = Size;
+      }
+
+      OutBoard->Usb4OemTableId      = "ADTUSB40";
+      OutBoard->Usb4Hid             = "AURAUSB4";
+      OutBoard->Usb4Cid             = IsAcioV1 ? "AURA6039" : "AURA8159";
+      OutBoard->Usb4PortWindowCount = IsAcioV1 ? 15U : 13U;
+      OutBoard->EcamMapSize         = 0x01000000ULL;
+      OutBoard->AcioTunables        = IsAcioV1 ? mAcioV1Tunables : mAcioV2Tunables;
+      OutBoard->AcioTunableCount    = IsAcioV1 ? ARRAY_SIZE (mAcioV1Tunables) : ARRAY_SIZE (mAcioV2Tunables);
+      OutBoard->ApciecTunables      = IsAcioV1 ? mApciecV1Tunables : mApciecV2Tunables;
+      OutBoard->ApciecTunableCount  = IsAcioV1 ? ARRAY_SIZE (mApciecV1Tunables) : ARRAY_SIZE (mApciecV2Tunables);
+      OutBoard->DartTunableRegSize  = IsAcioV1 ? 0x04000U : 0x0C000U;
+
+      /* Derive PMGR port stride / sub-offsets dynamically from the resolved addresses. */
+      {
+        UINT32  FirstP = AURA_USB_MAX_PORTS_CAP;
+        UINT32  SecondP = AURA_USB_MAX_PORTS_CAP;
+        for (p = 0; p < MaxPortFound; p++) {
+          if ((PortCioPmgr[p] != 0ULL) && (PortPciePmgr[p] != 0ULL)) {
+            if (FirstP == AURA_USB_MAX_PORTS_CAP) { FirstP = p; }
+            else if (SecondP == AURA_USB_MAX_PORTS_CAP) { SecondP = p; }
+          }
+        }
+        if (FirstP < AURA_USB_MAX_PORTS_CAP) {
+          UINT64  MinFirst = (PortCioPmgr[FirstP] < PortPciePmgr[FirstP])
+                               ? PortCioPmgr[FirstP] : PortPciePmgr[FirstP];
+          UINT32  Stride = (SecondP < AURA_USB_MAX_PORTS_CAP)
+                             ? (UINT32)(((PortCioPmgr[SecondP] < PortPciePmgr[SecondP]
+                                            ? PortCioPmgr[SecondP] : PortPciePmgr[SecondP]) - MinFirst))
+                             : 0x10U;
+          if ((Stride >= 0x10U) && (Stride <= 0x80U)) {
+            OutBoard->HasDynPmgrLayout    = TRUE;
+            OutBoard->DynPmgrPortStride   = Stride;
+            OutBoard->DynPmgrCioSubOff    = (UINT32)(PortCioPmgr[FirstP] - MinFirst);
+            OutBoard->DynPmgrPcieSubOff   = (UINT32)(PortPciePmgr[FirstP] - MinFirst);
+            OutBoard->DynPmgrCioUsbSubOff = ((PortCioUsbPmgr[FirstP] != 0ULL) &&
+                                             (PortCioPciePmgr[FirstP] != 0ULL) &&
+                                             (PortCioUsbPmgr[FirstP] >= PortCioPciePmgr[FirstP]))
+                                              ? (UINT32)(PortCioUsbPmgr[FirstP] - PortCioPciePmgr[FirstP])
+                                              : 0x08U;
+            for (p = 0; p < AURA_USB_MAX_PORTS_CAP; p++) {
+              UINT64  PMin = (PortCioPmgr[p] != 0ULL && PortPciePmgr[p] != 0ULL)
+                               ? ((PortCioPmgr[p] < PortPciePmgr[p]) ? PortCioPmgr[p] : PortPciePmgr[p])
+                               : 0ULL;
+              OutBoard->DynPmgrPortSlot[p] = (PMin >= OutBoard->Usb4PreHandoffMmio[1].Base)
+                                               ? (UINT8)((PMin - OutBoard->Usb4PreHandoffMmio[1].Base) / Stride)
+                                               : 0U;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  DEBUG ((
+    DEBUG_INIT | DEBUG_INFO,
+    "Aura USB ACPI (%a): synthesized dynamic board from live ADT (ports=0x%x, spmi=%u, lioa=%u, usb4=%a)\n",
+    OutBoard->BoardName,
+    ActiveMask,
+    (UINT32)OutBoard->TypecIrqCount,
+    OutBoard->HasLioaTunable ? 1U : 0U,
+    (OutBoard->Usb4OemTableId != NULL) ? "yes" : "no"
+    ));
+  return TRUE;
+}
+
 EFI_STATUS
 AuraInstallUsbTables (
   IN EFI_ACPI_TABLE_PROTOCOL  *AcpiTable
   )
 {
   CONST VOID                 *Prop;
-  UINTN                     Len = 0;
+  UINTN                      Len = 0;
   UINT32                     ChipId = 0;
   UINT32                     BoardId = 0;
   CONST AURA_USB_BOARD_DESC  *Board;
@@ -1222,6 +2082,7 @@ AuraInstallUsbTables (
   UINT32                     p;
   HANDOFF_BUILDER            TypecBuilder;
   HANDOFF_BUILDER            Usb4Builder;
+  AURA_USBC_ADT_HW_DESC      HwDesc;
   EFI_STATUS                 Status;
 
   if (AcpiTable == NULL) {
@@ -1235,25 +2096,7 @@ AuraInstallUsbTables (
   if ((Prop == NULL) || (Len != sizeof (BoardId))) { return EFI_NOT_FOUND; }
   CopyMem (&BoardId, Prop, sizeof (BoardId));
 
-  Board = FindUsbBoardDescriptor (ChipId, BoardId);
-  if (Board == NULL) {
-    return EFI_NOT_FOUND;
-  }
-
-  /* Optional board opt-in policy marker from Aura. */
-  if (Board->PolicyChosenProp != NULL) {
-    UINT32  UsbPolicy = 0;
-    Prop = dt_get_prop ("/chosen", Board->PolicyChosenProp, &Len);
-    if ((Prop == NULL) || (Len != sizeof (UsbPolicy))) {
-      return EFI_NOT_FOUND;
-    }
-    CopyMem (&UsbPolicy, Prop, sizeof (UsbPolicy));
-    if (UsbPolicy != 1U) {
-      return EFI_NOT_FOUND;
-    }
-  }
-
-  /* Respect explicit USB-disabled policy. */
+  /* Respect explicit USB-disabled policy before probing dynamic ADT boards. */
   Prop = dt_get_prop ("/chosen", "aura,windows-usb-disabled", &Len);
   if (Prop != NULL) {
     UINT32  Disabled = 0;
@@ -1271,10 +2114,34 @@ AuraInstallUsbTables (
     CopyMem (&RequestedProxyUsb4Mask, Prop, sizeof (RequestedProxyUsb4Mask));
   }
 
+  Board = FindUsbBoardDescriptor (ChipId, BoardId);
+  if (Board == NULL) {
+    if (!BuildDynamicUsbBoardFromAdt (ChipId, BoardId, RequestedProxyUsb4Mask, &mDynUsbBoard)) {
+      return EFI_NOT_FOUND;
+    }
+    Board = &mDynUsbBoard;
+  }
+
+  /* Optional board opt-in policy marker from Aura. */
+  if (Board->PolicyChosenProp != NULL) {
+    UINT32  UsbPolicy = 0;
+    Prop = dt_get_prop ("/chosen", Board->PolicyChosenProp, &Len);
+    if ((Prop == NULL) || (Len != sizeof (UsbPolicy))) {
+      return EFI_NOT_FOUND;
+    }
+    CopyMem (&UsbPolicy, Prop, sizeof (UsbPolicy));
+    if (UsbPolicy != 1U) {
+      return EFI_NOT_FOUND;
+    }
+  }
+
   for (p = 0; p < Board->MaxPorts; p++) {
     CHAR8  DrdName[16];
     CHAR8  PhyName[16];
     CHAR8  AcioName[16];
+    if (Board->UseDynamicPortWindows && (Board->DynTypecPortMmio[p][0].Size == 0)) {
+      continue;
+    }
     AsciiSPrint (DrdName, sizeof (DrdName), "usb-drd%u", p);
     AsciiSPrint (PhyName, sizeof (PhyName), "atc-phy%u", p);
     AsciiSPrint (AcioName, sizeof (AcioName), "acio%u", p);
@@ -1373,9 +2240,12 @@ AuraInstallUsbTables (
     }
   }
 
+  PopulateAdtHwDesc (Board, GuestMask, &HwDesc);
+  BuilderAppendRaw (&TypecBuilder, AURA_USBC_SEC_HW_DESC, 0U, &HwDesc, sizeof (HwDesc));
   BuilderFinalize (&TypecBuilder, Board, GuestMask, ProxyUsb4Mask);
 
   if (Board->Usb4OemTableId != NULL) {
+    BuilderAppendRaw (&Usb4Builder, AURA_USBC_SEC_HW_DESC, 0U, &HwDesc, sizeof (HwDesc));
     /* 4. Append Thunderbolt PCIe IOMMU & Resizable BAR policy + live ADT BAR windows. */
     ZeroMem (&mUsb4PolicyState, sizeof (mUsb4PolicyState));
     mUsb4PolicyState.Policy.Version            = AURA_USB4_PCIE_POLICY_VERSION;

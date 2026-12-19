@@ -110,7 +110,7 @@ CarrierAhciBoardFind (
   )
 {
   STATIC CONST CARRIER_AHCI_BOARD  Boards[] = {
-    // MacBook Pro 14" M5 (T8142); J804Windows.h J804_AHCI_BASE/SIZE, J804_GSIV_AHCI.
+    // MacBook Pro 14" M6 (T8152); J804Windows.h J804_AHCI_BASE/SIZE, J804_GSIV_AHCI.
     { "J804", 0xF40000000ULL, 0x4000ULL, 990, 0x804A },
     // MacBook Air 15" M5 (T8142); aura's T8142 carrier AHCI SPI.
     { "J815", 0xF40000000ULL, 0x4000ULL, 972, 0x815A },

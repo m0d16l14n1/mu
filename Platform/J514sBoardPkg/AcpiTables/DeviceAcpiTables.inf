@@ -13,9 +13,12 @@
   VERSION_STRING                 = 1.0
 
 [Sources]
+  ANE.asl
   CSRT.aslc
   DBG2.aslc
   DSDT.asl
+  GPUF.asl
+  ISP.asl
   KBL.asl
   MCFG.aslc
   MTP.asl

@@ -59,7 +59,6 @@
   gAppleSiliconPkgTokenSpaceGuid.PcdAppleMtpStagingBase
   gAppleSiliconPkgTokenSpaceGuid.PcdAppleMtpStagingDva
   gAppleSiliconPkgTokenSpaceGuid.PcdAppleMtpStagingSize
-  gAppleSiliconPkgTokenSpaceGuid.PcdAppleMtpStagingDva
 
 [Depex]
   TRUE

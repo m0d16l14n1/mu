@@ -186,6 +186,57 @@ STATIC EFI_STATUS ReserveMemoryRegion ( IN EFI_PHYSICAL_ADDRESS ReservedRegionBa
   return EFI_NOT_FOUND;
 }
 
+// EarlySetup's fixed copies remain live throughout DXE and must stay
+// EFI_RESOURCE_MEMORY_RESERVED so Windows/Hyper-V never allocates over them.
+STATIC EFI_STATUS
+ReserveBootHandoff (
+  IN EFI_PHYSICAL_ADDRESS SystemMemoryTop,
+  IN EFI_PHYSICAL_ADDRESS FdTop,
+  IN EFI_PHYSICAL_ADDRESS UefiMemoryBase,
+  IN UINT64               UefiMemorySize
+  )
+{
+  CONST struct boot_args *BootArgs;
+  UINT64                 Base;
+  UINT64                 AdtBase;
+  UINT64                 Top;
+  UINT64                 Size;
+
+  Base = FixedPcdGet64 (PcdBootArgsPointer);
+  AdtBase = FixedPcdGet64 (PcdAdtPointer);
+  if ((SystemMemoryTop < PcdGet64 (PcdSystemMemoryBase)) ||
+      (Base < PcdGet64 (PcdSystemMemoryBase)) || (Base >= SystemMemoryTop) ||
+      ((Base & EFI_PAGE_MASK) != 0) || ((AdtBase & EFI_PAGE_MASK) != 0) ||
+      (SystemMemoryTop - Base < sizeof (*BootArgs)) ||
+      (AdtBase < Base + sizeof (*BootArgs)) || (AdtBase >= SystemMemoryTop))
+  {
+    return EFI_COMPROMISED_DATA;
+  }
+
+  BootArgs = (CONST struct boot_args *)(UINTN)Base;
+  if ((BootArgs->devtree_size == 0) || (BootArgs->devtree_size > 0x400000) ||
+      ((UINT64)BootArgs->devtree_size > SystemMemoryTop - AdtBase) ||
+      (AdtBase > MAX_UINT64 - BootArgs->devtree_size - EFI_PAGE_MASK))
+  {
+    return EFI_COMPROMISED_DATA;
+  }
+
+  Top = ALIGN_VALUE (AdtBase + BootArgs->devtree_size, EFI_PAGE_SIZE);
+  Size = Top - Base;
+  if ((Top > SystemMemoryTop) || (Size > MAX_UINT32) ||
+      ((Base < FdTop) && (PcdGet64 (PcdFdBaseAddress) < Top)) ||
+      (UefiMemorySize > MAX_UINT64 - UefiMemoryBase) ||
+      ((Base < UefiMemoryBase + UefiMemorySize) && (UefiMemoryBase < Top)) ||
+      EFI_ERROR (ReserveMemoryRegion (Base, (UINT32)Size)))
+  {
+    DEBUG ((DEBUG_ERROR, "MemoryInitPeiLib: copied boot handoff conflicts with reserved memory\n"));
+    return EFI_COMPROMISED_DATA;
+  }
+
+  DEBUG ((DEBUG_INFO, "MemoryInitPeiLib: reserved copied boot handoff 0x%lx..0x%lx\n", Base, Top));
+  return EFI_SUCCESS;
+}
+
 
 //Borrowed from ArmPlatformPkg
 EFI_STATUS EFIAPI MemoryPeim(IN EFI_PHYSICAL_ADDRESS UefiMemoryBase, IN UINT64 UefiMemorySize)
@@ -346,6 +397,10 @@ EFI_STATUS EFIAPI MemoryPeim(IN EFI_PHYSICAL_ADDRESS UefiMemoryBase, IN UINT64 U
     }
 
     ASSERT (Found);
+  }
+
+  if (EFI_ERROR (ReserveBootHandoff (SystemMemoryTop, FdTop, UefiMemoryBase, UefiMemorySize))) {
+    return EFI_COMPROMISED_DATA;
   }
 
   //

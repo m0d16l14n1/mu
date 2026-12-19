@@ -6,10 +6,10 @@
  *
  * Covers: t8122
  *
- * UNVERIFIED. Every address, core count and window below is what the device
- * tree states; none of it has been read off this silicon by us, and no machine
- * in this family has been booted. Treat a successful build as evidence that the
- * package is self-consistent and nothing more.
+ * J613 (16GB) boots Windows 11 with these values. The other machines in this
+ * family (J433, J434, J504, J615) are UNVERIFIED: for them every value below is
+ * what the device tree states or what was read on J613. Treat a successful
+ * build as evidence that the package is self-consistent and nothing more.
  *
  * Describes 1 die(s), 2 cluster(s) per die, 8 cores per die.
  *

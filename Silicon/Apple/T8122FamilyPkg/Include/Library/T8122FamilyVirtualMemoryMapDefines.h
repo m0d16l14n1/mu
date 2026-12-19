@@ -6,10 +6,10 @@
 
   Covers: t8122
 
-  UNVERIFIED. Every address, core count and window below is what the device
-  tree states; none of it has been read off this silicon by us, and no machine
-  in this family has been booted. Treat a successful build as evidence that the
-  package is self-consistent and nothing more.
+  J613 (16GB) boots Windows 11 with these values. The other machines in this
+  family (J433, J434, J504, J615) are UNVERIFIED: for them every value below is
+  what the device tree states or what was read on J613. Treat a successful
+  build as evidence that the package is self-consistent and nothing more.
 
   HOW THESE WERE CHOSEN
 
@@ -38,9 +38,11 @@
 
 //
 // Core system MMIO: PMGR, AIC, watchdog, GPIO, UART, DARTs, and every other
-// peripheral the device tree places. 3 window(s).
+// peripheral the device tree places, plus the two Type-C controllers, which
+// only the ADT describes (usb-drd0 0x702280000, usb-drd1 0xB02280000).
+// 5 window(s).
 //
-#define APPLE_CORE_SYSTEM_MMIO_RANGE_COUNT 3
+#define APPLE_CORE_SYSTEM_MMIO_RANGE_COUNT 5
 
 #define APPLE_CORE_SYSTEM_MMIO_RANGE_1_BASE 0x200000000
 #define APPLE_CORE_SYSTEM_MMIO_RANGE_1_SIZE SIZE_1GB
@@ -50,6 +52,13 @@
 
 #define APPLE_CORE_SYSTEM_MMIO_RANGE_3_BASE 0x580000000
 #define APPLE_CORE_SYSTEM_MMIO_RANGE_3_SIZE SIZE_1GB
+
+#define APPLE_CORE_SYSTEM_MMIO_RANGE_4_BASE 0x702000000
+#define APPLE_CORE_SYSTEM_MMIO_RANGE_4_SIZE SIZE_32MB
+
+#define APPLE_CORE_SYSTEM_MMIO_RANGE_5_BASE 0xB02000000
+#define APPLE_CORE_SYSTEM_MMIO_RANGE_5_SIZE SIZE_32MB
+
 //
 // PCIe. 1 window(s).
 //

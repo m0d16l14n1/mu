@@ -32,6 +32,22 @@ STATIC_ASSERT (
    T6030_GICR_FRAME_SIZE * FixedPcdGet32 (PcdCoreCount) /* DiscoveryRangeLength */ \
 }
 
+#define MADT_GIC_V2M_INIT()  {                                                 \
+   EFI_ACPI_6_3_GIC_MSI_FRAME,                   /* Type */                    \
+   sizeof (EFI_ACPI_6_3_GIC_MSI_FRAME_STRUCTURE), /* Length */                 \
+   EFI_ACPI_RESERVED_WORD,                       /* Reserved1 */               \
+   0,                                            /* GicMsiFrameId */           \
+   T6030_GIC_V2M_BASE,                           /* PhysicalBaseAddress */     \
+   EFI_ACPI_6_3_SPI_COUNT_BASE_SELECT,           /* Flags */                   \
+   T6030_GIC_V2M_SPI_COUNT,                      /* SPICount */                \
+   T6030_GIC_V2M_SPI_BASE                        /* SPIBase */                 \
+}
+
+STATIC_ASSERT (
+  sizeof (EFI_ACPI_6_3_GIC_MSI_FRAME_STRUCTURE) == 24,
+  "GICv2m MADT subtable must be 24 bytes per ACPI 6.3 Table 5-60"
+  );
+
 #pragma pack (1)
 
 typedef struct {
@@ -39,6 +55,14 @@ typedef struct {
   EFI_ACPI_6_3_GIC_STRUCTURE                           GicInterfaces[T6030_CPU_COUNT];
   EFI_ACPI_6_0_GIC_DISTRIBUTOR_STRUCTURE               GicDistributor;
   EFI_ACPI_6_4_GICR_STRUCTURE                          GicRedistributor;
+  //
+  // GICv2m MSI Frame for FEAT_NV2 GICv3 boots: exposes 16 SPIs (144..159)
+  // bridged by Aura to T6030 apcie AIC3 MSI lines 1342..1357 so PCIe Wi-Fi,
+  // Bluetooth, and SDXC get native MSI under Hyper-V. Stripped automatically
+  // by AcpiPlatformDxe / DeviceBootManagerLib when booting bare-metal EL1
+  // with native AIC3 CSRT (HalExtAppleInterruptController owns MSIs there).
+  //
+  EFI_ACPI_6_3_GIC_MSI_FRAME_STRUCTURE                 GicMsiFrame;
 } MULTIPLE_APIC_DESCRIPTION_TABLE;
 
 #pragma pack ()
@@ -97,7 +121,8 @@ MULTIPLE_APIC_DESCRIPTION_TABLE  Madt = {
         T6030_PMU_IRQ, 0, 0, 0, 25, 0 /* GicRBase */, 1, 0),
   },
   EFI_ACPI_6_0_GIC_DISTRIBUTOR_INIT (0, T6030_GICD_CARRIER_BASE, 0, 3),
-  MADT_GICR_INIT ()
+  MADT_GICR_INIT (),
+  MADT_GIC_V2M_INIT ()
 };
 
 VOID *CONST  ReferenceAcpiTable = &Madt;

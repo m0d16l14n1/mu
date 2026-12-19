@@ -128,6 +128,8 @@ AcpiPlatformInstallAppleAnsTable (
   UINT64                       NvmeSize;
   UINT64                       NvmeStandardBase;
   UINT64                       NvmeStandardSize;
+  UINT64                       MboxV8Base;
+  UINT64                       MboxV8Size;
   UINT64                       SartBase;
   UINT64                       SartSize;
   UINT64                       PmgrResetBase;
@@ -148,6 +150,7 @@ AcpiPlatformInstallAppleAnsTable (
   UINTN                        InterruptsSize;
   BOOLEAN                      Legacy;
   BOOLEAN                      SecureNvmeBar;
+  BOOLEAN                      HasMboxV8;
   CONST CHAR8                  *HardwareId;
   CONST CHAR8                  *InterruptContract;
   CONST CHAR8                  *PmgrControllerDomain;
@@ -167,6 +170,9 @@ AcpiPlatformInstallAppleAnsTable (
   PmgrFourthDomain = NULL;
   NvmeStandardBase = 0;
   NvmeStandardSize = 0;
+  MboxV8Base = 0;
+  MboxV8Size = 0;
+  HasMboxV8 = FALSE;
 
   //
   // Do not publish the ANS controller in a build whose FV has no
@@ -195,9 +201,16 @@ AcpiPlatformInstallAppleAnsTable (
 
   // T6040/T6041 and T8142 put the standard NVMe register page and secure
   // queue-admission window in reg[9].  Presence of that complete aperture is
-  // the runtime hardware contract; older ADTs simply have no usable reg[9].
+  // the runtime hardware contract; older ADTs simply have no usable reg[9],
+  // either because the property is shorter or, as on T8122, because the entry
+  // is there with a zero length.
   SecureNvmeBar =
-    dt_node_reg (AnsNode, 9, &NvmeStandardBase, &NvmeStandardSize) == 0;
+    (dt_node_reg (AnsNode, 9, &NvmeStandardBase, &NvmeStandardSize) == 0) &&
+    (NvmeStandardSize != 0);
+  if (!SecureNvmeBar) {
+    NvmeStandardBase = 0;
+    NvmeStandardSize = 0;
+  }
   if (SecureNvmeBar &&
       !AppleAnsMmioRangeValid (
          NvmeStandardBase,
@@ -308,8 +321,8 @@ AcpiPlatformInstallAppleAnsTable (
   } else if (!Legacy && (SartVersion == 2)) {
     HardwareId = "NTAS2002";
     SartMinimumSize = APPLE_ANS_SART_V2_MIN_SIZE;
-  } else if (!Legacy && (SartVersion == 3)) {
-    HardwareId = "NTAS2003";
+  } else if (!Legacy && ((SartVersion == 3) || (SartVersion == 4))) {
+    HardwareId = (SartVersion == 4) ? "NTAS2004" : "NTAS2003";
 
     //
     // Resolve every PMGR domain live from the ADT, by exact uppercase name --
@@ -347,17 +360,22 @@ AcpiPlatformInstallAppleAnsTable (
             &PmgrTransitDomain,
             &PmgrApcieStBase
             )
-          ) ||
-        EFI_ERROR (
-          AppleAnsPmgrSelectDomain3 (
-            mAppleAnsAcpiTag,
-            "APCIE_ST_SYS",
-            "APCIE_SYS_ST",
-            "APCIE_SYS_ST0",
-            &PmgrSystemDomain,
-            &PmgrApcieStSysBase
-            )
-          ))
+          )
+#if !defined (SILICON_PLATFORM) || (SILICON_PLATFORM != 8122)
+        // T8122 has no system-storage parent: in the live J613 ADT APCIE_ST's
+        // parents are ANS and APCIE, so its word is published as 0 (absent).
+        || EFI_ERROR (
+             AppleAnsPmgrSelectDomain3 (
+               mAppleAnsAcpiTag,
+               "APCIE_ST_SYS",
+               "APCIE_SYS_ST",
+               "APCIE_SYS_ST0",
+               &PmgrSystemDomain,
+               &PmgrApcieStSysBase
+               )
+             )
+#endif
+        )
     {
       DEBUG ((
         DEBUG_ERROR,
@@ -486,7 +504,9 @@ AcpiPlatformInstallAppleAnsTable (
       PmgrWordCount = 0;
       PmgrWords[PmgrWordCount++] = PmgrResetBase;
       PmgrWords[PmgrWordCount++] = PmgrApcieStBase;
+#if !defined (SILICON_PLATFORM) || (SILICON_PLATFORM != 8122)
       PmgrWords[PmgrWordCount++] = PmgrApcieStSysBase;
+#endif
       if (PmgrApcieSt1SysBase != 0) {
         PmgrWords[PmgrWordCount++] = PmgrApcieSt1SysBase;
       }
@@ -526,7 +546,44 @@ AcpiPlatformInstallAppleAnsTable (
         return EFI_UNSUPPORTED;
       }
     }
-    SartMinimumSize = APPLE_ANS_SART_V3_MIN_SIZE;
+    SartMinimumSize = (SartVersion == 4) ? APPLE_ANS_SART_V4_MIN_SIZE : APPLE_ANS_SART_V3_MIN_SIZE;
+
+    if (SartVersion == 4) {
+      UINT64  PoBase = 0;
+      UINT64  PoSize = 0;
+      UINT32  *MboxNumProp;
+      UINT32  MboxNum = 0;
+      UINT64  MboxOff;
+
+      if (dt_node_reg (AnsNode, 2, &PoBase, &PoSize) != 0) {
+        DEBUG ((DEBUG_ERROR, "AppleANS ACPI: ASCWrap-v8 post-office reg[2] missing; NTAS2004 withheld\n"));
+        return EFI_DEVICE_ERROR;
+      }
+
+      MboxNumProp = dt_node_prop (AnsNode, "msgbox-mailbox-num", &PropertySize);
+      if ((MboxNumProp != NULL) && (PropertySize >= sizeof (*MboxNumProp))) {
+        MboxNum = *MboxNumProp;
+      }
+
+      if (dt_node_prop (AnsNode, "msgbox-using-postoffice", &PropertySize) != NULL) {
+        MboxOff = (dt_node_prop (AnsNode, "msgbox-using-alias", &PropertySize) != NULL)
+                  ? 0x20000ULL : 0x10000ULL;
+        MboxOff += (UINT64)MboxNum * 0x100ULL;
+      } else {
+        MboxOff = 0x10080ULL;
+      }
+
+      if ((PoSize < MboxOff + APPLE_ANS_MBOX_V8_MIN_SIZE) ||
+          !AppleAnsMmioRangeValid (PoBase + MboxOff, APPLE_ANS_MBOX_V8_MIN_SIZE, APPLE_ANS_MBOX_V8_MIN_SIZE))
+      {
+        DEBUG ((DEBUG_ERROR, "AppleANS ACPI: ASCWrap-v8 mailbox out of range po=%Lx/%Lx off=%Lx\n", PoBase, PoSize, MboxOff));
+        return EFI_DEVICE_ERROR;
+      }
+
+      MboxV8Base = PoBase + MboxOff;
+      MboxV8Size = APPLE_ANS_MBOX_V8_MIN_SIZE;
+      HasMboxV8  = TRUE;
+    }
   } else {
     DEBUG ((
       DEBUG_ERROR,
@@ -667,6 +724,15 @@ AcpiPlatformInstallAppleAnsTable (
     if (EFI_ERROR (Status)) {
       goto Exit;
     }
+  } else if (HasMboxV8) {
+    Status = AppleAnsAddMemoryResource (
+               CrsNode,
+               MboxV8Base,
+               MboxV8Size
+               );
+    if (EFI_ERROR (Status)) {
+      goto Exit;
+    }
   }
 
   //
@@ -741,7 +807,7 @@ AcpiPlatformInstallAppleAnsTable (
   // claims. See the comment above the _CRS memory resources for why these are
   // not QWordMemory descriptors any more.
   //
-  if (SartVersion == 3) {
+  if ((SartVersion == 3) || (SartVersion == 4)) {
     AML_OBJECT_NODE_HANDLE  DsdNode;
     AML_OBJECT_NODE_HANDLE  DsdPackageNode;
 
@@ -820,7 +886,7 @@ AcpiPlatformInstallAppleAnsTable (
       PmgrApcieStBase,
       PmgrApcieStSysBase,
       PmgrApcieSt1SysBase,
-      SartVersion == 3 ? (UINT32)APPLE_ANS_PMGR_RESET_SIZE : 0,
+      ((SartVersion == 3) || (SartVersion == 4)) ? (UINT32)APPLE_ANS_PMGR_RESET_SIZE : 0,
       AcpiInterrupt,
       PhysicalInterrupt,
       InterruptContract

@@ -18,6 +18,8 @@
 #define APPLE_ANS_SART_V0_MIN_SIZE     0x80u
 #define APPLE_ANS_SART_V2_MIN_SIZE     0x80u
 #define APPLE_ANS_SART_V3_MIN_SIZE     0xc0u
+#define APPLE_ANS_SART_V4_MIN_SIZE     0x100u
+#define APPLE_ANS_MBOX_V8_MIN_SIZE     0x80u
 
 /**
   Return TRUE only when [Base, Base + Size) is representable by UINTN and

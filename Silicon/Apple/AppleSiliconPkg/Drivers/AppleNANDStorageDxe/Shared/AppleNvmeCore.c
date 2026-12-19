@@ -64,6 +64,24 @@ const struct ntasi_ans_hw ntasi_ans_hw_t8142 = {
     .secure_io_queue_registers = true,
 };
 
+/*
+ * M6-class ANS (T8152 / J804): single reg[3] aperture with
+ * nvme-secure-reg-layout (AQA/ASQ/ACQ and secure IOQ registers shifted by
+ * +0x4000, LINEAR_SQ_CTRL at +0x2813c), paired with SART v4 and ASCWrap v8.
+ */
+const struct ntasi_ans_hw ntasi_ans_hw_t8152 = {
+    .submission_mode = NTASI_ANS_SUBMISSION_LINEAR_NVMMU,
+    .max_queue_depth = 64,
+    .admin_queue_depth = 2,
+    .io_command_stride = NTASI_ANS_SQE_SIZE,
+    .linear_sq_ctrl_present = true,
+    .prp_null_check_ctrl_present = false,
+    .max_pend_cmds_ctrl_present = false,
+    .secure_io_queue_registers = true,
+    .queue_reg_shift = NTASI_ANS_T8152_QUEUE_REG_SHIFT,
+    .linear_sq_ctrl_offset = NTASI_ANS_REG_LINEAR_SQ_CTRL_T8152,
+};
+
 uint32_t ntasi_ans_aqa(uint32_t slots)
 {
     /* nvme.c:366: ((NVME_QUEUE_SIZE - 1) << 16) | (NVME_QUEUE_SIZE - 1) */

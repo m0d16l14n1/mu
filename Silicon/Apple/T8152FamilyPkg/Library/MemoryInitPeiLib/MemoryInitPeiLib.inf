@@ -48,6 +48,7 @@
 [FixedPcd]
   gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer
   gAppleSiliconPkgTokenSpaceGuid.PcdAdtPointer
+  gAppleSiliconPkgTokenSpaceGuid.PcdAppleMtpStagingBase
   gArmTokenSpaceGuid.PcdFdSize
 
   gAppleSiliconPkgTokenSpaceGuid.PcdSystemMemoryUefiRegionSize

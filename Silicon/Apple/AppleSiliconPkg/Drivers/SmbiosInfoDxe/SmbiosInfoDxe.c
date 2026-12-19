@@ -373,7 +373,7 @@ STATIC CONST APPLE_SOC_SMBIOS_PROFILE mAppleSocProfiles[] = {
   { 0x6021, "Apple M2 Max",   0,   0,        0,         0, MemoryTypeLpddr5, 6400, "LPDDR5",    0 },
   { 0x6022, "Apple M2 Ultra", 0,   0,        0,         0, MemoryTypeLpddr5, 6400, "LPDDR5",    0 },
   { 0x8122, "Apple M3",       0,   0,        0,         0, MemoryTypeLpddr5, 6400, "LPDDR5",    0 },
-  { 0x6030, "Apple M3 Pro",   0,   0,        0,         0, MemoryTypeLpddr5, 6400, "LPDDR5",    0 },
+  { 0x6030, "Apple M3 Pro", 192, 128, 16 * 1024, 24 * 1024, MemoryTypeLpddr5, 6400, "LPDDR5",  192 },
   { 0x6031, "Apple M3 Max", 192, 128, 16 * 1024, 48 * 1024, MemoryTypeLpddr5, 6400, "LPDDR5",  512 },
   { 0x6034, "Apple M3 Max", 192, 128, 16 * 1024, 48 * 1024, MemoryTypeLpddr5, 6400, "LPDDR5",  384 },
   { 0x8132, "Apple M4",     192, 128, 16 * 1024, 16 * 1024, MemoryTypeLpddr5, 7500, "LPDDR5X",   0 },

@@ -31,7 +31,7 @@ def main():
         dest = out/'sources'/name; dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT/name, dest); hashes[str(name)] = hashlib.sha256(dest.read_bytes()).hexdigest()
     results = []; commands = []
-    for platform in ([8142] if args.expect_unfixed else [8142, 8103]):
+    for platform in ([8142] if args.expect_unfixed else [8142, 8103, 8122]):
         binary = out/f'publisher-{platform}'
         command = ['clang', '-std=c17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                    '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-macro-redefined',
@@ -45,8 +45,8 @@ def main():
         assert build.returncode == 0, f'compile failed: {out}/compile-{platform}.log'
         cases = ['normal'] if args.expect_unfixed else (
             ['normal', 'missing', 'zero', 'short', 'unaligned-base', 'unaligned-size', 'wrap',
-             'overlap-asc', 'overlap-ans', 'overlap-sart', 'sart2', 'disabled']
-            if platform == 8142 else ['normal', 'missing', 'present', 'short', 'sart2', 'disabled'])
+             'overlap-asc', 'overlap-ans', 'overlap-sart', 'sart2', 'disabled', 'zero-length']
+            if platform == 8142 else ['normal', 'missing', 'present', 'short', 'sart2', 'disabled', 'zero-length'])
         for case in cases:
             run = subprocess.run([str(binary), case], text=True, capture_output=True)
             (out/f'{platform}-{case}.log').write_text(run.stdout+run.stderr)
@@ -54,12 +54,12 @@ def main():
             result = json.loads(run.stdout); result.update(platform=platform, case=case)
             if args.expect_unfixed:
                 assert result['published'] and result['memory'] == EXPECTED
-            elif (platform == 8142 and case == 'normal') or (platform == 8103 and case == 'present'):
+            elif (platform == 8142 and case == 'normal') or (platform != 8142 and case == 'present'):
                 assert result['published'] and result['status'] == 0
                 assert result['memory'] == EXPECTED + [[0x4c5cc0000, 0x10000]]
                 assert result['sta'] == 15 and result['cca'] == 1 and result['irq'] == 996
                 assert result['ctrl_reads'] == (2 if platform == 8142 else 1)
-            elif platform == 8103 and case not in ('disabled', 'short'):
+            elif platform != 8142 and case not in ('disabled', 'short'):
                 assert result['published'] and result['status'] == 0
                 assert result['memory'] == EXPECTED
                 assert result['sta'] == 15 and result['cca'] == 1 and result['irq'] == 996

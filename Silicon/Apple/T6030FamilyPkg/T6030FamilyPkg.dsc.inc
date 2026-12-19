@@ -55,6 +55,9 @@
   gAppleSiliconPkgTokenSpaceGuid.PcdAdtPointer|0x10220004000
   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosCpuIdentifier|"T6030"
   gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosCpuModel|"Apple M3 Pro"
+  gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosECoreMaxFreqMhz|2748
+  gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosPCoreMaxFreqMhz|4056
+  gAppleSiliconPkgTokenSpaceGuid.PcdSmbiosBootFreqMhz|3576
 
   #
   # UART0, from the device tree's serial0 alias. Note this moves between
@@ -64,6 +67,7 @@
   gAppleSiliconPkgTokenSpaceGuid.PcdAppleUartBase|0x289200000
 
   gAppleSiliconPkgTokenSpaceGuid.PcdAppleSocIdentifier|0x6030
+  gAppleSiliconPkgTokenSpaceGuid.PcdAppleMtpStagingBase|0x10100000000
   gAppleSiliconPkgTokenSpaceGuid.PcdInitializeRamdisk|TRUE
 
   #

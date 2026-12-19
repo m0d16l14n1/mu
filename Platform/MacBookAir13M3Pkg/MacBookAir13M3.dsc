@@ -124,7 +124,7 @@
   BUILD_TARGETS                  = DEBUG|RELEASE
   SKUID_IDENTIFIER               = DEFAULT
   FLASH_DEFINITION               = MacBookAir13M3Pkg/MacBookAir13M3.fdf
-  SECURE_BOOT_ENABLE             = FALSE #disable secure boot for now
+  SECURE_BOOT_ENABLE             = TRUE
   AIC_BUILD                      = TRUE  # Mu uses native AIC; m1n1 supplies only the later Windows startup carrier
   NETWORK_TLS_ENABLE             = TRUE
   # Experimental only. Build with
@@ -192,9 +192,9 @@
 
 [Components.common]
 
-  GenericBoardPkg/AcpiTables/DeviceAcpiTables.inf
+  J613BoardPkg/AcpiTables/DeviceAcpiTables.inf
 
-!include GenericBoardPkg/GenericBoardPkg.dsc.inc
+!include J613BoardPkg/J613BoardPkg.dsc.inc
 !include MacBookAirFamilyPkg/MacBookAirFamily.dsc.inc
 !include T8122FamilyPkg/T8122FamilyPkg.dsc.inc
 !include AppleSiliconPkg/AppleSiliconPkg.dsc.inc

@@ -10,6 +10,17 @@
 #
 ##
 
+!if $(SECURE_BOOT_ENABLE) == TRUE
+[Defines]
+!ifndef SHARED_CRYPTO_PATH
+  DEFINE SHARED_CRYPTO_PATH        = CryptoPkg/Binaries/edk2-basecrypto-driver-bin_extdep
+!endif
+  DEFINE DXE_CRYPTO_SERVICES        = ALL
+  DEFINE DXE_CRYPTO_ARCH            = AARCH64
+  DEFINE RUNTIMEDXE_CRYPTO_SERVICES = ALL
+  DEFINE RUNTIMEDXE_CRYPTO_ARCH     = AARCH64
+!endif
+
 [BuildOptions.common]
   # use Clang to compile, try to use GCC5 otherwise
   *_CLANGPDB_AARCH64_CC_FLAGS = -Wno-unused-const-variable -Wno-sometimes-uninitialized -D CLANG
@@ -103,8 +114,10 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdSmbiosEntryPointProvideMethod|0x2
 
 !if $(SECURE_BOOT_ENABLE) == TRUE
-  gEfiMdeModulePkgTokenSpaceGuid.PcdMaxAuthVariableSize|0x2800
-  gEfiSecurityPkgTokenSpaceGuid.PcdUserPhysicalPresence|TRUE
+  gEfiMdeModulePkgTokenSpaceGuid.PcdVariableStoreSize|0x80000
+  gEfiMdeModulePkgTokenSpaceGuid.PcdMaxAuthVariableSize|0x10000
+  gEfiSecurityPkgTokenSpaceGuid.PcdUserPhysicalPresence|FALSE
+  !include $(SHARED_CRYPTO_PATH)/Driver/Bin/Crypto.pcd.ALL.inc.dsc
 !endif
 
   gPcBdsPkgTokenSpaceGuid.PcdLowResolutionInternalShell|FALSE
@@ -119,6 +132,8 @@
   gMsCorePkgTokenSpaceGuid.PcdDeviceStateBitmask|0x0000001F
   # Dynamically controlled from AuroraBios (AURORA_BIOS_CONFIG.PcieResizableBar) before PCIe enumeration
   gEfiMdeModulePkgTokenSpaceGuid.PcdPcieResizableBarSupport|TRUE
+  # Populated by AppleAuthVarInitDxe (in APRIORI DXE before VariableRuntimeDxe)
+  gEfiMdeModulePkgTokenSpaceGuid.PcdEmuVariableNvStoreReserved|0x0
 
 [PcdsFeatureFlag.AARCH64]
   #
@@ -316,10 +331,9 @@
   LockBoxLib            |MdeModulePkg/Library/LockBoxNullLib/LockBoxNullLib.inf
   PasswordPolicyLib     |OemPkg/Library/PasswordPolicyLib/PasswordPolicyLib.inf
 !if $(SECURE_BOOT_ENABLE) == TRUE
-  AuthVariableLib|AppleSiliconPkg/Library/AuthVariableLib/AuthVariableLib.inf
-  SecureBootKeyStoreLib  |AppleSiliconPkg/Library/SecureBootKeyStoreLib/SecureBootKeyStoreLib.inf
-  # re-use the UserPhysicalPresent() dummy implementation from the ovmf tree
-  PlatformSecureLib|AppleSiliconPkg/Library/PlatformSecureLib/PlatformSecureLib.inf
+  AuthVariableLib|SecurityPkg/Library/AuthVariableLib/AuthVariableLib.inf
+  SecureBootKeyStoreLib|AppleSiliconPkg/Library/AppleSecureBootKeyStoreLib/AppleSecureBootKeyStoreLib.inf
+  PlatformSecureLib|AppleSiliconPkg/Library/ApplePlatformSecureLib/ApplePlatformSecureLib.inf
 !else
   AuthVariableLib|MdeModulePkg/Library/AuthVariableLibNull/AuthVariableLibNull.inf
   SecureBootKeyStoreLib  |MsCorePkg/Library/SecureBootKeyStoreLibNull/SecureBootKeyStoreLibNull.inf
@@ -476,7 +490,7 @@
   ExtractGuidedSectionLib|MdePkg/Library/DxeExtractGuidedSectionLib/DxeExtractGuidedSectionLib.inf
 
 !if $(SECURE_BOOT_ENABLE) == TRUE
-  BaseCryptLib|CryptoPkg/Library/BaseCryptLib/BaseCryptLib.inf
+  BaseCryptLib|CryptoPkg/Library/BaseCryptLibOnProtocolPpi/DxeCryptLib.inf
 !endif
 
 
@@ -512,7 +526,7 @@
   VariablePolicyLib|MdeModulePkg/Library/VariablePolicyLib/VariablePolicyLibRuntimeDxe.inf
 
 !if $(SECURE_BOOT_ENABLE) == TRUE
-  BaseCryptLib|CryptoPkg/Library/BaseCryptLib/RuntimeCryptLib.inf
+  BaseCryptLib|CryptoPkg/Library/BaseCryptLibOnProtocolPpi/RuntimeDxeCryptLib.inf
 !endif
 
 [LibraryClasses.common.UEFI_DRIVER]
@@ -526,7 +540,7 @@
   UefiScsiLib|MdePkg/Library/UefiScsiLib/UefiScsiLib.inf
 
 !if $(SECURE_BOOT_ENABLE) == TRUE
-  BaseCryptLib|CryptoPkg/Library/BaseCryptLib/BaseCryptLib.inf
+  BaseCryptLib|CryptoPkg/Library/BaseCryptLibOnProtocolPpi/DxeCryptLib.inf
 !endif
 
 
@@ -542,9 +556,12 @@
   ExtractGuidedSectionLib|MdePkg/Library/DxeExtractGuidedSectionLib/DxeExtractGuidedSectionLib.inf
 
 !if $(SECURE_BOOT_ENABLE) == TRUE
-  BaseCryptLib|CryptoPkg/Library/BaseCryptLib/BaseCryptLib.inf
+  BaseCryptLib|CryptoPkg/Library/BaseCryptLibOnProtocolPpi/DxeCryptLib.inf
 !endif
 
+!if $(SECURE_BOOT_ENABLE) == TRUE
+!include $(SHARED_CRYPTO_PATH)/Driver/Bin/CryptoDriver.inc.dsc
+!endif
 
 #
 # Components to be compiled as part of the package.
@@ -625,8 +642,9 @@
 !endif
   }
 !if $(SECURE_BOOT_ENABLE) == TRUE
+  AppleSiliconPkg/Drivers/AppleAuthVarInitDxe/AppleAuthVarInitDxe.inf
+  AppleSiliconPkg/Drivers/AppleSecBootMeasureDxe/AppleSecBootMeasureDxe.inf
   SecurityPkg/VariableAuthenticated/SecureBootConfigDxe/SecureBootConfigDxe.inf
-  #AppleSiliconPkg/Driver/SecureBootProvisioningDxe/SecureBootProvisioningDxe.inf
 !endif
 
 !ifdef NTASI_AURA_WINDOWS

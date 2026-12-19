@@ -34,10 +34,6 @@ struct EFI_FIRMWARE_VOLUME2_PROTOCOL {
   EFI_STATUS (EFIAPI *ReadSection)(CONST EFI_FIRMWARE_VOLUME2_PROTOCOL *, CONST EFI_GUID *,
                                    EFI_SECTION_TYPE, UINTN, VOID **, UINTN *, UINT32 *);
 };
-typedef struct EFI_ACPI_TABLE_PROTOCOL EFI_ACPI_TABLE_PROTOCOL;
-struct EFI_ACPI_TABLE_PROTOCOL {
-  EFI_STATUS (EFIAPI *InstallAcpiTable)(EFI_ACPI_TABLE_PROTOCOL *, VOID *, UINTN, UINTN *);
-};
 typedef struct {
   EFI_STATUS (EFIAPI *FreePool)(VOID *);
 } HOST_BOOT_SERVICES;
@@ -170,6 +166,22 @@ HostFreePool (VOID *Buffer)
   Block->Freed = true;
   memset (Block->Base, 0xAF, Block->Size);
   return EFI_SUCCESS;
+}
+
+VOID *
+AllocatePool (UINTN AllocationSize)
+{
+  return PoolAllocate (AllocationSize);
+}
+
+VOID *
+AllocateCopyPool (UINTN AllocationSize, CONST VOID *Buffer)
+{
+  VOID *Copy = PoolAllocate (AllocationSize);
+  if ((Copy != NULL) && (Buffer != NULL) && (AllocationSize > 0)) {
+    memcpy (Copy, Buffer, AllocationSize);
+  }
+  return Copy;
 }
 
 VOID
@@ -399,10 +411,11 @@ static UINT64      UnifiedLong = 1;
 static bool        DcpPresent = true, Disp0Present = true;
 static char        RejectOemTableId[9];
 static const char  *UsbPolicy = "none";
-static const char  *S0ixMode = "absent";       /* absent | 1 | 0 | short */
-static bool        PsciSuspend;
-static UINT32      S0ixValue, PsciValue = 1;
-static UINT16      S0ixShort = 1;
+static const char  *S0ixMode = "absent";       /* absent | 1 | 0 | 2 | short */
+static const char  *PsciMode = "absent";       /* absent | 1 | 0 | 2 | short */
+static bool        ChosenPresent = true;
+static UINT32      S0ixValue, PsciValue;
+static UINT16      S0ixShort = 1, PsciShort = 1;
 static const char  *SgxNames[6] = { "gfx-handoff", "gpu-region", "gfx-shared-region",
                                     "gfx-shared-l2-region", "gfx-data", "gfx1-data" };
 /* Boot 147's AURA8170 ranges 3-8 as Windows listed them (GPU.asl order). */
@@ -414,7 +427,7 @@ static const char  Compatible[] = "host,model";
 dt_node_t *
 dt_get (const char *Name)
 {
-  if (strcmp (Name, "/chosen") == 0) {
+  if ((strcmp (Name, "/chosen") == 0) && ChosenPresent) {
     return &ChosenNode;
   }
   HostDebugPrint (DEBUG_WARN, "Missing DeviceTree node: %a\n", Name);
@@ -425,8 +438,16 @@ void *
 dt_prop (dt_node_t *Node, const char *Key, size_t *Length)
 {
   if ((Node == &ChosenNode) && (strcmp (Key, "aura,windows-psci-suspend-v1") == 0)) {
-    *Length = sizeof (PsciValue);
-    return PsciSuspend ? &PsciValue : NULL;
+    if (strcmp (PsciMode, "absent") == 0) {
+      return NULL;
+    }
+    if (strcmp (PsciMode, "short") == 0) {
+      *Length = sizeof (PsciShort);
+      return &PsciShort;
+    }
+    PsciValue = (UINT32)strtoul (PsciMode, NULL, 0);
+    *Length   = sizeof (PsciValue);
+    return &PsciValue;
   }
   if ((Node == &ChosenNode) && (strcmp (Key, "aura,windows-s0ix-v1") == 0)) {
     if (strcmp (S0ixMode, "absent") == 0) {
@@ -538,7 +559,7 @@ dt_get_prop (const char *Device, const char *Prop, size_t *Size)
 }
 
 /* ---- calls the loop makes that are outside the compiled sources --------- */
-static UINT8
+UINT8
 CalculateCheckSum8 (CONST UINT8 *Buffer, UINTN Size)
 {
   UINT8 Sum = 0;
@@ -563,6 +584,29 @@ AppleMcfgTableAdmitted (IN CONST EFI_ACPI_DESCRIPTION_HEADER *Table, IN UINTN Si
   (void)Table;
   (void)Size;
   return TRUE;
+}
+
+static __attribute__((unused)) BOOLEAN
+AppleJ804MediaTableAdmitted (IN CONST EFI_ACPI_DESCRIPTION_HEADER *Table, IN UINTN Size)
+{
+  (void)Table;
+  (void)Size;
+  return TRUE;
+}
+
+static __attribute__((unused)) BOOLEAN
+AppleJ804GpuTableAdmitted (IN CONST EFI_ACPI_DESCRIPTION_HEADER *Table, IN UINTN Size)
+{
+  (void)Table;
+  (void)Size;
+  return TRUE;
+}
+
+static __attribute__((unused)) BOOLEAN
+IsStaticGpuSsdt (IN CONST EFI_ACPI_DESCRIPTION_HEADER *Table)
+{
+  (void)Table;
+  return FALSE;
 }
 
 static __attribute__((unused)) EFI_STATUS
@@ -610,10 +654,14 @@ RunDeviceTableLoop (EFI_ACPI_TABLE_PROTOCOL *AcpiTable, EFI_FIRMWARE_VOLUME2_PRO
   UINTN                   Size;
   UINT32                  Signature    = 0;
   BOOLEAN                 BoardFadtInstalled = FALSE;
+  BOOLEAN                 Nv2Armed = FALSE;
+  BOOLEAN                 StaticGpuTableInstalled = FALSE;
 
   (void)TableHandle;
   (void)Signature;
   (void)BoardFadtInstalled;
+  (void)Nv2Armed;
+  (void)StaticGpuTableInstalled;
 #include "loop.inc"
   return Status;
 }
@@ -645,7 +693,7 @@ main (int Argc, char **Argv)
       fread (&Count, 4, 1, File) != 1 || Count > MAX_RECORDS)
   {
     fprintf (stderr, "usage: %s TABLES [marker=1|0|absent|short] [chip=N] [board=N] [reject=OEMTABLE] "
-                     "[mtp=N] [usb=none|replace|fail] [s0ix=absent|1|0|short] [psci=1] [unified=absent|1|0|2|short|long] [gate=0|1] "
+                     "[mtp=N] [usb=none|replace|fail] [s0ix=absent|1|0|2|short] [psci=absent|1|0|2|short] [no-chosen] [unified=absent|1|0|2|short|long] [gate=0|1] "
                      "[dcp=0] [disp0=0] [region=I:BASE:SIZE] [pool=0|1] [gcd=FILE] [hobs=FILE]\n", Argv[0]);
     return 2;
   }
@@ -667,7 +715,8 @@ main (int Argc, char **Argv)
     else if (!strncmp (Arg, "mtp=", 4)) { MtpPolicyPresent = true; MtpDisabled = (UINT32)strtoul (Arg + 4, NULL, 0); }
     else if (!strncmp (Arg, "usb=", 4)) UsbPolicy = Arg + 4;
     else if (!strncmp (Arg, "s0ix=", 5)) S0ixMode = Arg + 5;
-    else if (!strcmp (Arg, "psci=1")) PsciSuspend = true;
+    else if (!strncmp (Arg, "psci=", 5)) PsciMode = Arg + 5;
+    else if (!strcmp (Arg, "no-chosen")) ChosenPresent = false;
     else if (!strncmp (Arg, "unified=", 8)) UnifiedMode = Arg + 8;
     else if (!strncmp (Arg, "gate=", 5)) HostPcd_PcdAppleJ813UnifiedDisplay = Arg[5] == '1';
     else if (!strcmp (Arg, "dcp=0")) DcpPresent = false;
@@ -699,8 +748,15 @@ main (int Argc, char **Argv)
   }
   ReadLimit = 4 * TableCount + 8;
 
+  EFI_STATUS                     Lps0Status = EFI_NOT_FOUND;
+
   if (setjmp (AbortLoop) == 0) {
     Status = RunDeviceTableLoop (&AcpiTable, &FwVol);
+#ifdef HOST_HAS_LPS0_PUBLISHER
+    if (Status != EFI_ABORTED) {
+      Lps0Status = AuraInstallLps0Table (&AcpiTable);
+    }
+#endif
   } else {
     Outcome = "aborted";
   }
@@ -708,10 +764,10 @@ main (int Argc, char **Argv)
     Live += !Pool[Index].Freed;
   }
 
-  printf ("{\"outcome\":\"%s\",\"loop_status\":\"%s\",\"read_calls\":%u,\"allocations\":%u,"
+  printf ("{\"outcome\":\"%s\",\"loop_status\":\"%s\",\"lps0_status\":\"%s\",\"read_calls\":%u,\"allocations\":%u,"
           "\"live_allocations\":%u,\"marker_reads\":%u,\"installed\":[",
-          Outcome, Outcome[0] == 'a' ? "aborted" : StatusName (Status), ReadCalls, PoolCount, Live,
-          MarkerReads);
+          Outcome, Outcome[0] == 'a' ? "aborted" : StatusName (Status), StatusName (Lps0Status),
+          ReadCalls, PoolCount, Live, MarkerReads);
   for (unsigned Index = 0; Index < InstalledCount; Index++) {
     printf ("%s\"%s\"", Index ? "," : "", Installed[Index]);
   }

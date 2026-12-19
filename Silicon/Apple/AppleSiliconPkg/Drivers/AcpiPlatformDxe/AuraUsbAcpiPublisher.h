@@ -48,8 +48,17 @@
 #define AURA_USBC_SEC_APCIEC_PORT0_CFG    0x33U
 #define AURA_USBC_SEC_DART_APCIEC         0x34U
 #define AURA_USBC_SEC_PCIE_POLICY         0x35U
+#define AURA_USBC_SEC_HW_DESC             0x36U
 
 #define AURA_USBC_SEC_FLAG_RAW            0x0001U /* Payload is raw bytes, not triples */
+
+#define AURA_USBC_HW_DESC_VERSION          1U
+#define AURA_USBC_HW_DESC_FLAG_HAS_LIOA    (1U << 0)
+#define AURA_USBC_HW_DESC_FLAG_ACIO_V1     (1U << 1)
+#define AURA_USBC_HW_DESC_FLAG_HAS_AOP_CRS (1U << 2)
+#define AURA_USBC_HW_DESC_FLAG_DP_ALT_MODE (1U << 3)
+#define AURA_USBC_HW_DESC_FLAG_PMGR_LAYOUT (1U << 4)
+#define AURA_USBC_HW_DESC_FLAG_CIO_RESET   (1U << 5)
 
 #define AURA_USB4_PCIE_POLICY_VERSION     1U
 #define AURA_USB4_MAX_POLICY_PORTS        4U
@@ -112,7 +121,36 @@ typedef struct {
   AURA_USB4_PORT_PCI_WINDOWS  Ports[AURA_USB4_MAX_POLICY_PORTS];
 } AURA_USB4_PCIE_POLICY;
 
+typedef struct {
+  UINT32  Version;                             /* AURA_USBC_HW_DESC_VERSION (1) */
+  UINT32  Flags;                               /* AURA_USBC_HW_DESC_FLAG_* */
+  UINT8   SpmiBusCount;                        /* 1 or 2 */
+  UINT8   DpXbarKind;                          /* 0=None, 1=T6030, 2=T8142 */
+  UINT8   DcpExtMask;                          /* bit d = /arm-io/dcpext{d} present */
+  UINT8   Reserved0;
+  UINT8   HpmBus[AURA_USB4_MAX_POLICY_PORTS];  /* 0=nub-spmi-a0, 1=nub-spmi-a1 */
+  UINT8   HpmUsid[AURA_USB4_MAX_POLICY_PORTS]; /* 0xFF if absent */
+  UINT8   DpXbarState[AURA_USB4_MAX_POLICY_PORTS];
+  UINT32  LstxPins[AURA_USB4_MAX_POLICY_PORTS]; /* 0xFFFFFFFF if absent */
+  UINT64  AopGpioPa;                           /* Translated PA of /arm-io/aop-gpio{,0} */
+  UINT32  AopGpioSize;                         /* Size of /arm-io/aop-gpio{,0} */
+  UINT32  DpXbarOffset;                        /* 0x4C000 or 0 */
+  UINT32  PmgrPortStride;
+  UINT32  PmgrCioSubOff;
+  UINT32  PmgrPcieSubOff;
+  UINT32  PmgrCioUsbSubOff;
+  UINT8   PmgrPortSlot[AURA_USB4_MAX_POLICY_PORTS];
+  UINT32  CioResetReg;
+  UINT8   CioReqStride;
+  UINT8   CioBusyBaseBit;
+  UINT8   CioBusyStride;
+  UINT8   Reserved1;
+  UINT32  CioPreBusyMask;
+} AURA_USBC_ADT_HW_DESC;
+
 #pragma pack(pop)
+
+STATIC_ASSERT (sizeof (AURA_USBC_ADT_HW_DESC) == 88, "AURA_USBC_ADT_HW_DESC ABI size");
 
 EFI_STATUS
 AuraInstallUsbTables (

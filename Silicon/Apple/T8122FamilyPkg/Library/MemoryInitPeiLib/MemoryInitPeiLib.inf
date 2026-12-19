@@ -31,6 +31,7 @@
   AppleSiliconPkg/AppleSiliconPkg.dec
 
 [LibraryClasses]
+  BaseMemoryLib
   DebugLib
   HobLib
   ArmMmuLib
@@ -45,8 +46,11 @@
 
 [FixedPcd]
   gArmTokenSpaceGuid.PcdFdSize
+  gAppleSiliconPkgTokenSpaceGuid.PcdAppleMtpStagingBase
 
   gAppleSiliconPkgTokenSpaceGuid.PcdSystemMemoryUefiRegionSize
+  gAppleSiliconPkgTokenSpaceGuid.PcdBootArgsPointer
+  gAppleSiliconPkgTokenSpaceGuid.PcdAdtPointer
 
   gEmbeddedTokenSpaceGuid.PcdMemoryTypeEfiACPIReclaimMemory
   gEmbeddedTokenSpaceGuid.PcdMemoryTypeEfiACPIMemoryNVS

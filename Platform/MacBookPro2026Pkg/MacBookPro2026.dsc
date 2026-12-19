@@ -33,10 +33,31 @@
   SECURE_BOOT_ENABLE = FALSE
   AIC_BUILD = TRUE
   NETWORK_TLS_ENABLE = TRUE
-  # No Mu storage driver: Mu never touches the internal SSD.
+  # Unified 4-tier build mode (Tools/mu-build j804 -> J804_UNIFIED_ACPI=TRUE):
+  # uses AppleSiliconFvMain.fdf.inc, AcpiPlatformDxe, J804BoardPkg,
+  # MacBookProFamilyPkg, and T8152FamilyPkg/AcpiTables/CPUAcpiTables.inf.
+  # Legacy carrier builds (Tools/build-j804-windows.sh) leave this FALSE.
+!ifndef J804_UNIFIED_ACPI
+  DEFINE J804_UNIFIED_ACPI = FALSE
+!endif
+!ifndef NTASI_ENABLE_ANS
   DEFINE NTASI_ENABLE_ANS = FALSE
+!endif
+!ifndef NTASI_ANS_PUBLISH_ACPI
   DEFINE NTASI_ANS_PUBLISH_ACPI = FALSE
+!endif
+!ifndef NTASI_ANS_DXE_BRINGUP
+  DEFINE NTASI_ANS_DXE_BRINGUP = FALSE
+!endif
+!ifndef NTASI_ANS_PUBLISH_BLOCK_IO
+  DEFINE NTASI_ANS_PUBLISH_BLOCK_IO = FALSE
+!endif
+!ifndef NTASI_ANS_PRESERVE_FOR_OS
+  DEFINE NTASI_ANS_PRESERVE_FOR_OS = FALSE
+!endif
+!ifndef MTP_HID_BUILD
   DEFINE MTP_HID_BUILD = FALSE
+!endif
   DEFINE NTASI_PLATFORM_BOOT_TIMEOUT = 0
   DEFINE NTASI_DEBUG_PRINT_ERROR_LEVEL = 0x8000004F
   #
@@ -137,9 +158,11 @@
 !error "The J804 windows profile builds with SECURE_BOOT_ENABLE = FALSE"
 !endif
 !if $(J804_WINDOWS_VUART) == FALSE
+!if $(J804_UNIFIED_ACPI) == FALSE
   # Nothing drains the DockChannel on J804; both SerialPortLib mappings in
   # AppleSiliconPkg.dsc.inc switch to the Null library on this define.
   DEFINE APPLE_SERIAL_PORT_NULL = TRUE
+!endif
 !endif
 !if $(J804_WINDOWS_ANS) == TRUE
   DEFINE J804_ASL_ANS = 1
@@ -178,6 +201,10 @@
   # -DJ804_WINDOWS_USB=1 and J804_WINDOWS_GPU -DJ804_WINDOWS_GPU=1; without
   # them the flags are exactly those of the M2/M3 builds (and without
   # J804_WINDOWS_GPU exactly those of the AHCI and USB builds).
+!if $(J804_UNIFIED_ACPI) == TRUE
+  GCC:*_*_AARCH64_CC_FLAGS = -DSILICON_PLATFORM=8152 -DJ804_M1=1 -DJ804_WINDOWS=1 -DJ804_UNIFIED_ACPI=1
+  GCC:*_*_AARCH64_PP_FLAGS = -DJ804_M1=1 -DJ804_WINDOWS=1 -DJ804_UNIFIED_ACPI=1
+!else
 !if $(J804_WINDOWS_GPU) == TRUE
 !if $(J804_WINDOWS_USB) == TRUE
 !if $(J804_WINDOWS_VUART) == TRUE
@@ -220,11 +247,16 @@
 !endif
 !endif
 !endif
+!endif
   GCC:*_*_AARCH64_ASLPP_FLAGS = -DJ804_WINDOWS_ANS=$(J804_ASL_ANS) -DJ804_WINDOWS_SMC=$(J804_ASL_SMC) -DJ804_WINDOWS_VUART=$(J804_ASL_VUART) -DJ804_WINDOWS_AHCI=$(J804_ASL_AHCI)
 
 !include AppleSiliconPkg/AppleSiliconPkg.dsc.inc
 !include AppleSiliconPkg/FrontpageDsc.inc
 !include T8152FamilyPkg/T8152FamilyPkg.dsc.inc
+!if $(J804_UNIFIED_ACPI) == TRUE
+!include MacBookProFamilyPkg/MacBookProFamilyPkg.dsc.inc
+!include J804BoardPkg/J804BoardPkg.dsc.inc
+!endif
 
 [LibraryClasses.common]
   AcpiLib|EmbeddedPkg/Library/AcpiLib/AcpiLib.inf
@@ -270,6 +302,13 @@
 !if $(J804_WINDOWS_VUART) == TRUE
   gAppleSiliconPkgTokenSpaceGuid.PcdAppleUartMmioEnabled|TRUE
   gAppleSiliconPkgTokenSpaceGuid.PcdAppleUartBase|0x331200000
+!elseif $(J804_UNIFIED_ACPI) == TRUE
+  gAppleSiliconPkgTokenSpaceGuid.PcdAppleUartMmioEnabled|TRUE
+  gAppleSiliconPkgTokenSpaceGuid.PcdAppleUartBase|0x331200000
+  gAppleSiliconPkgTokenSpaceGuid.PcdAppleAnsPublishAcpiDevice|$(NTASI_ANS_PUBLISH_ACPI)
+  gAppleSiliconPkgTokenSpaceGuid.PcdAppleAnsPerformDxeBringUp|$(NTASI_ANS_DXE_BRINGUP)
+  gAppleSiliconPkgTokenSpaceGuid.PcdAppleAnsPublishBlockIo|$(NTASI_ANS_PUBLISH_BLOCK_IO)
+  gAppleSiliconPkgTokenSpaceGuid.PcdAppleAnsPreserveForOs|$(NTASI_ANS_PRESERVE_FOR_OS)
 !else
   gAppleSiliconPkgTokenSpaceGuid.PcdAppleUartMmioEnabled|FALSE
 !endif
@@ -299,6 +338,10 @@
 [Components.common]
   MacBookPro2026Pkg/Applications/J804BootProbe/J804BootProbe.inf
   T8152FamilyPkg/Drivers/J804CheckpointDxe/J804CheckpointDxe.inf
+!if $(J804_UNIFIED_ACPI) == TRUE
+  J804BoardPkg/AcpiTables/DeviceAcpiTables.inf
+  T8152FamilyPkg/AcpiTables/CPUAcpiTables.inf
+!else
   MacBookPro2026Pkg/AcpiTables/J804AcpiTables.inf
   MacBookPro2026Pkg/Drivers/J804AcpiDxe/J804AcpiDxe.inf
   MacBookPro2026Pkg/AcpiTables/J804N1Ssdt.inf
@@ -339,4 +382,5 @@
 !if $(J804_WINDOWS_INPUT) == TRUE
   MacBookPro2026Pkg/AcpiTables/J804Inp0Ssdt.inf
   MacBookPro2026Pkg/Drivers/J804InputAcpiDxe/J804InputAcpiDxe.inf
+!endif
 !endif

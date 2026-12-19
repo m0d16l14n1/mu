@@ -6,10 +6,10 @@
 
   Covers: t8122
 
-  UNVERIFIED. Every address, core count and window below is what the device
-  tree states; none of it has been read off this silicon by us, and no machine
-  in this family has been booted. Treat a successful build as evidence that the
-  package is self-consistent and nothing more.
+  J613 (16GB) boots Windows 11 with these values. The other machines in this
+  family (J433, J434, J504, J615) are UNVERIFIED: for them every value below is
+  what the device tree states or what was read on J613. Treat a successful
+  build as evidence that the package is self-consistent and nothing more.
 
   THE CORE COUNT IS THE DIE, NOT THE MACHINE
 
@@ -51,27 +51,37 @@
 #define T8122_CLUSTER1_EFFICIENCY    1
 //
 // The core the firmware boots on must be the MADT's first GICC entry
-// (ACPI 6.3 section 5.2.12.14). UID 0 is correct for every SoC we have
-// measured except T8142, where m1n1 comes up on a P-core. UNVERIFIED here.
+// (ACPI 6.3 section 5.2.12.14). A public m1n1 boot log of J613 (Board-ID 0x30)
+// comes up on smp_id 0x4: cluster 1 P-core 0, as T6030 does on its P-core 0.
 //
-#define T8122_BOOT_CPU_UID 0
+#define T8122_BOOT_CPU_UID 4
 
 //
-// Architected timer GSIVs, kept in step with T8122FamilyPkg.dsc.inc. Arbitrary:
-// the timers are per-CPU FIQs on this silicon, not GIC PPIs.
+// Architected GIC PPIs for the Windows GTDT / startup-carrier / native AIC3
+// HAL extension contract (NTASI_GIC_GTDT_VIRTUAL_LINE == 27 in Glass's
+// HalExtAppleInterruptController.c), as on T6030 and T6031. Firmware DXE keeps
+// its own logical 17/18 sources in T8122FamilyPkg.dsc.inc.
 //
-#define T8122_GTDT_SECURE_EL1_GSIV    19
-#define T8122_GTDT_NONSECURE_EL1_GSIV 17
-#define T8122_GTDT_VIRTUAL_EL1_GSIV   18
-#define T8122_GTDT_NONSECURE_EL2_GSIV 20
+#define T8122_GTDT_SECURE_EL1_GSIV    29
+#define T8122_GTDT_NONSECURE_EL1_GSIV 30
+#define T8122_GTDT_VIRTUAL_EL1_GSIV   27
+#define T8122_GTDT_NONSECURE_EL2_GSIV 26
 
 //
-// Interrupt controller base, from the device tree. The geometry that goes with
-// it -- IRQ counts, register strides, capability offsets -- is NOT in any
-// device tree; Linux and m1n1 both read it off the controller at runtime. See
-// CSRT.aslc.
+// AIC3 geometry. Base and size are in the device tree and the public J613 ADT;
+// the counts are from a public m1n1 boot log of J613:
+//   AIC3 with 1/8 dies, 1600/4096 IRQs, reg_size:40004, config:10000,
+//   all strides zero.
+// The CSRT that uses them is board data: Platform/J613BoardPkg.
 //
 #define T8122_AIC_BASE 0x00000002D1000000ULL
 #define T8122_AIC_SIZE 0x0000000000184000ULL
+
+#define T8122_AIC3_EVENT_OFFSET 0x00040000U
+#define T8122_AIC3_EVENT_BASE   0x00000002D1040000ULL
+#define T8122_AIC3_NR_IRQ       1600U
+#define T8122_AIC3_MAX_IRQ      4096U
+#define T8122_AIC3_NR_DIE       1U
+#define T8122_AIC3_MAX_DIE      8U
 
 #endif /* T8122_TOPOLOGY_H_ */

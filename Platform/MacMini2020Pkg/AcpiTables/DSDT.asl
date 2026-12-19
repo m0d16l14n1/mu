@@ -48,58 +48,56 @@
         //
         // Per processor low power states.
         //
-        Name(PLPI, Package() {
+        Name (PLPI, Package () {
             0, // Version
             0, // Level Index
             2, // Count
-            Package() { // WFI for CPU
-            1, // Min residency (uS)
-            1, // Wake latency (uS)
-            1, // Flags
-            0, // Arch Context Flags
-            0, //Residency Counter Frequency
-            0, // No parent state
-            ResourceTemplate () {
-                // Register Entry method
-                Register (SystemMemory,
-                0x00,               // Bit Width
-                0x00,               // Bit Offset
-                0x00,         // Address
-                0x00,               // Access Size
-                )
+            Package () { // Architectural WFI
+                1, // Min residency (uS)
+                1, // Wake latency (uS)
+                1, // Flags (Enabled)
+                0, // Arch Context Flags (retention)
+                0, // Residency Counter Frequency
+                0, // No parent state
+                ResourceTemplate () {
+                    Register (FFixedHW,
+                        32,                  // Bit Width
+                        0,                   // Bit Offset
+                        0x00000000FFFFFFFF,  // Architectural WFI
+                        4                    // Access Size (QWord)
+                    )
+                },
+                ResourceTemplate () { // Null Residency Counter
+                    Register (SystemMemory, 0, 0, 0, 0)
+                },
+                ResourceTemplate () { // Null Usage Counter
+                    Register (SystemMemory, 0, 0, 0, 0)
+                },
+                "WFI"
             },
-            ResourceTemplate() { // Null Residency Counter
-                Register (SystemMemory, 0, 0, 0, 0)
-            },
-            ResourceTemplate() { // Null Usage Counter
-                Register (SystemMemory, 0, 0, 0, 0)
-            },
-            "WFI",
-            },
-            Package() { // Power Gating state for CPU
-            1, // Min residency (uS)
-            1, // Wake latency (uS)
-            1, // Flags
-            1, // Arch Context Flags
-            0, //Residency Counter Frequency
-            1, // Parent node can be in any state
-            ResourceTemplate () {
-                // Register Entry method
-                Register (SystemMemory,
-                0x00,               // Bit Width
-                0x00,               // Bit Offset
-                0x00000000,         // Address
-                0x00,               // Access Size
-                )
-            },
-            ResourceTemplate() { // Null Residency Counter
-                Register (SystemMemory, 0, 0, 0, 0)
-            },
-            ResourceTemplate() { // Null Usage Counter
-                Register (SystemMemory, 0, 0, 0, 0)
-            },
-            "CorePwrDn"
-            },
+            Package () { // PSCI 1.1 CPU_SUSPEND CorePowerDown
+                100, // Min residency (uS)
+                30,  // Wake latency (uS)
+                1,   // Flags (Enabled)
+                0,   // Arch Context Flags (retention)
+                0,   // Residency Counter Frequency
+                0,   // No parent state
+                ResourceTemplate () {
+                    Register (FFixedHW,
+                        32,                  // Bit Width
+                        0,                   // Bit Offset
+                        0x0000000000010000,  // PSCI CPU_SUSPEND power_state
+                        4                    // Access Size (QWord)
+                    )
+                },
+                ResourceTemplate () { // Null Residency Counter
+                    Register (SystemMemory, 0, 0, 0, 0)
+                },
+                ResourceTemplate () { // Null Usage Counter
+                    Register (SystemMemory, 0, 0, 0, 0)
+                },
+                "CorePowerDown"
+            }
         })
 
         Device (XHC1) {
@@ -187,9 +185,9 @@
                 Device(CPU0) {
                     Name(_HID, "ACPI0007")
                     Name(_UID, 0)
-                    // Method (_LPI, 0, NotSerialized) {
-                    // return(PLPI)
-                    // }
+                    Method (_LPI, 0, NotSerialized) {
+                        Return (PLPI)
+                    }
                     Method (_STA) {
                         Return (0xF)
                     }
@@ -198,9 +196,9 @@
                 Device(CPU1) {
                     Name(_HID, "ACPI0007")
                     Name(_UID, 1)
-                    // Method (_LPI, 0, NotSerialized) {
-                    // return(PLPI)
-                    // }
+                    Method (_LPI, 0, NotSerialized) {
+                        Return (PLPI)
+                    }
                     Method (_STA) {
                         Return (0xF)
                     }
@@ -208,9 +206,9 @@
                 Device(CPU2) {
                     Name(_HID, "ACPI0007")
                     Name(_UID, 2)
-                    // Method (_LPI, 0, NotSerialized) {
-                    // return(PLPI)
-                    // }
+                    Method (_LPI, 0, NotSerialized) {
+                        Return (PLPI)
+                    }
                     Method (_STA) {
                         Return (0xF)
                     }
@@ -218,9 +216,9 @@
                 Device(CPU3) {
                     Name(_HID, "ACPI0007")
                     Name(_UID, 3)
-                    // Method (_LPI, 0, NotSerialized) {
-                    // return(PLPI)
-                    // }
+                    Method (_LPI, 0, NotSerialized) {
+                        Return (PLPI)
+                    }
                     Method (_STA) {
                         Return (0xF)
                     }
@@ -236,9 +234,9 @@
                 Device(CPU4) {
                     Name(_HID, "ACPI0007")
                     Name(_UID, 4)
-                    // Method (_LPI, 0, NotSerialized) {
-                    // return(PLPI)
-                    // }
+                    Method (_LPI, 0, NotSerialized) {
+                        Return (PLPI)
+                    }
                     Method (_STA) {
                         Return (0xF)
                     }
@@ -247,9 +245,9 @@
                 Device(CPU5) {
                     Name(_HID, "ACPI0007")
                     Name(_UID, 5)
-                    // Method (_LPI, 0, NotSerialized) {
-                    // return(PLPI)
-                    // }
+                    Method (_LPI, 0, NotSerialized) {
+                        Return (PLPI)
+                    }
                     Method (_STA) {
                         Return (0xF)
                     }
@@ -257,9 +255,9 @@
                 Device(CPU6) {
                     Name(_HID, "ACPI0007")
                     Name(_UID, 6)
-                    // Method (_LPI, 0, NotSerialized) {
-                    // return(PLPI)
-                    // }
+                    Method (_LPI, 0, NotSerialized) {
+                        Return (PLPI)
+                    }
                     Method (_STA) {
                         Return (0xF)
                     }
@@ -267,9 +265,9 @@
                 Device(CPU7) {
                     Name(_HID, "ACPI0007")
                     Name(_UID, 7)
-                    // Method (_LPI, 0, NotSerialized) {
-                    // return(PLPI)
-                    // }
+                    Method (_LPI, 0, NotSerialized) {
+                        Return (PLPI)
+                    }
                     Method (_STA) {
                         Return (0xF)
                     }

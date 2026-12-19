@@ -110,6 +110,29 @@ READ_LOCK_CAP      = TRUE
 READ_LOCK_STATUS   = TRUE
 FvNameGuid         = 84c90f2e-22a5-4c84-a199-a17f7ea7cf6d
 
+!if $(J804_UNIFIED_ACPI) == TRUE
+  !include AppleSiliconPkg/Include/DXEApriori.fdf.inc
+
+  DEFINE PLATFORM_PKG = MacBookPro2026Pkg
+  DEFINE PLATFORM_BOARD_PKG = J804BoardPkg
+  DEFINE PLATFORM_FAMILY_PKG = MacBookProFamilyPkg
+  DEFINE PLATFORM_SOC_PKG = T8152FamilyPkg
+  DEFINE PLATFORM_NAND_SLOT = LATE
+  DEFINE PLATFORM_ENABLE_DART = TRUE
+  DEFINE PLATFORM_ENABLE_PCI = FALSE
+  DEFINE PLATFORM_ENABLE_APPLE_PCI = FALSE
+  DEFINE PLATFORM_ENABLE_GPIO = TRUE
+  DEFINE PLATFORM_ENABLE_TYPEC = TRUE
+  DEFINE PLATFORM_ENABLE_MTP_HID = BUILD_FLAG
+  DEFINE PLATFORM_ENABLE_SERIAL_DXE = TRUE
+  DEFINE PLATFORM_ENABLE_COLORBARS = FALSE
+  DEFINE PLATFORM_ENABLE_GENERIC_ACPI = TRUE
+
+  !include AppleSiliconPkg/AppleSiliconFvMain.fdf.inc
+
+  INF MacBookPro2026Pkg/Applications/J804BootProbe/J804BootProbe.inf
+  INF T8152FamilyPkg/Drivers/J804CheckpointDxe/J804CheckpointDxe.inf
+!else
   !include MacBookPro2026Pkg/DXEApriori.fdf.inc
 
   INF AppleSiliconPkg/Override/Generated/MdeModulePkg/Core/Dxe/DxeMain.inf
@@ -240,6 +263,7 @@ FvNameGuid         = 84c90f2e-22a5-4c84-a199-a17f7ea7cf6d
   INF MdeModulePkg/Universal/SetupBrowserDxe/SetupBrowserDxe.inf
   INF MdeModulePkg/Universal/DriverHealthManagerDxe/DriverHealthManagerDxe.inf
   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
+!endif
 
   FILE FREEFORM = PCD(gMsCorePkgTokenSpaceGuid.PcdRegulatoryGraphicFileGuid) {
     SECTION RAW = MacBookAirMid2020Pkg/Resources/RegulatoryLogos.png

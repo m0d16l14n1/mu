@@ -2,6 +2,11 @@ APRIORI DXE {
   INF AppleSiliconPkg/Override/Generated/MdeModulePkg/Core/Dxe/DxeMain.inf
   INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
   INF AppleSiliconPkg/Override/ArmPkg/Drivers/CpuDxe/CpuDxe.inf
+!if $(SECURE_BOOT_ENABLE) == TRUE
+  INF AppleSiliconPkg/Drivers/AppleAuthVarInitDxe/AppleAuthVarInitDxe.inf
+  !include $(SHARED_CRYPTO_PATH)/Driver/Bin/CryptoDriver.RUNTIMEDXE.inc.fdf
+  !include $(SHARED_CRYPTO_PATH)/Driver/Bin/CryptoDriver.DXE.inc.fdf
+!endif
 !if $(AIC_BUILD) == FALSE
   INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
 !else 

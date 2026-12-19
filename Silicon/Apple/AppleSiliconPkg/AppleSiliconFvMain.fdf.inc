@@ -16,6 +16,11 @@
   INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
   INF AppleSiliconPkg/Override/ArmPkg/Drivers/CpuDxe/CpuDxe.inf
   INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
+!if $(SECURE_BOOT_ENABLE) == TRUE
+  !include $(SHARED_CRYPTO_PATH)/Driver/Bin/CryptoDriver.RUNTIMEDXE.inc.fdf
+  !include $(SHARED_CRYPTO_PATH)/Driver/Bin/CryptoDriver.DXE.inc.fdf
+  INF AppleSiliconPkg/Drivers/AppleAuthVarInitDxe/AppleAuthVarInitDxe.inf
+!endif
   INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
   INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
   INF EmbeddedPkg/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
@@ -28,6 +33,7 @@
   INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
   INF AppleSiliconPkg/Drivers/AppleEspNvramDxe/AppleEspNvramDxe.inf
 !if $(SECURE_BOOT_ENABLE) == TRUE
+  INF AppleSiliconPkg/Drivers/AppleSecBootMeasureDxe/AppleSecBootMeasureDxe.inf
   INF SecurityPkg/VariableAuthenticated/SecureBootConfigDxe/SecureBootConfigDxe.inf
 !endif
   INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf

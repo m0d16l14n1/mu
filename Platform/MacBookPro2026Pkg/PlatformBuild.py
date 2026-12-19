@@ -26,7 +26,12 @@ from edk2toolext.invocables.edk2_setup import SetupSettingsManager
 from edk2toolext.invocables.edk2_update import UpdateSettingsManager
 
 PLATFORM = "MacBookPro2026"
-DEVICE = None
+# When invoked through Tools/mu-build j804 (NTASI_MU_DEVICE=j804), build the
+# unified 4-tier image (J804BoardPkg + MacBookProFamilyPkg + T8152FamilyPkg +
+# AppleSiliconFvMain.fdf.inc). When invoked through legacy
+# Tools/build-j804-windows.sh (NTASI_MU_DEVICE unset), keep DEVICE=None so the
+# carrier-profile BLD_*_J804_WINDOWS_* flags govern the build unchanged.
+DEVICE = "j804" if os.environ.get("NTASI_MU_DEVICE") == "j804" else None
 
 
 class SettingsManager(ApplePlatformSettings, UpdateSettingsManager, SetupSettingsManager,
@@ -40,6 +45,13 @@ class PlatformBuilder(ApplePlatformBuilder, UefiBuilder, BuildSettingsManager):
 
     def __init__(self):
         UefiBuilder.__init__(self)
+
+    def SetPlatformEnv(self):
+        rc = super().SetPlatformEnv()
+        if self.DEVICE == "j804":
+            self.env.SetValue("BLD_*_J804_UNIFIED_ACPI", "TRUE", "Unified 4-tier j804 build")
+            self.env.SetValue("BLD_*_NTASI_AURA_WINDOWS", "TRUE", "Unified 4-tier j804 build")
+        return rc
 
 
 if __name__ == "__main__":

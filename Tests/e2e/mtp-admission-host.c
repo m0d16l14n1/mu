@@ -57,6 +57,12 @@ static bool AppleJ516cGpuTableAdmitted(EFI_ACPI_DESCRIPTION_HEADER *table, UINTN
 static bool AppleJ313GpuTableAdmitted(EFI_ACPI_DESCRIPTION_HEADER *table, UINTN size) {
     (void)table; (void)size; return true;
 }
+static bool AppleJ804MediaTableAdmitted(const EFI_ACPI_DESCRIPTION_HEADER *table, UINTN size) {
+    (void)table; (void)size; return true;
+}
+static bool AppleJ804GpuTableAdmitted(const EFI_ACPI_DESCRIPTION_HEADER *table, UINTN size) {
+    (void)table; (void)size; return true;
+}
 static void FreePool(void *p) { (void)p; Freed=true; }
 static const struct { void (*FreePool)(void *); } Services={FreePool}, *gBS=&Services;
 #include "mtp-gate.inc"

@@ -32,7 +32,9 @@
   MdePkg/MdePkg.dec
   MdeModulePkg/MdeModulePkg.dec
   ArmPkg/ArmPkg.dec
+  MsCorePkg/MsCorePkg.dec
   PcBdsPkg/PcBdsPkg.dec
+  SecurityPkg/SecurityPkg.dec
   AppleSiliconPkg/AppleSiliconPkg.dec
 
 [LibraryClasses]
@@ -52,6 +54,8 @@
   MemoryAllocationLib
   PcdLib
   PrintLib
+  SecureBootKeyStoreLib
+  SecureBootVariableLib
   TimerLib
   UefiApplicationEntryPoint
   UefiBootManagerLib
@@ -60,11 +64,15 @@
   UefiRuntimeServicesTableLib
 
 [Guids]
+  gAuroraSecBootStateGuid
+  gEfiCustomModeEnableGuid
   gEfiGlobalVariableGuid
+  gEfiImageSecurityDatabaseGuid
 
 [Protocols]
   gAppleEspNvramProtocolGuid
   gAppleMtpConsoleControlProtocolGuid
+  gApplePlatformPhysicalPresenceProtocolGuid
   gEfiAbsolutePointerProtocolGuid
   gEfiBlockIoProtocolGuid
   gEfiGraphicsOutputProtocolGuid

@@ -707,6 +707,48 @@ AscMailboxWrite64 (
 }
 
 STATIC VOID
+AscMailboxReadPair (
+  IN  VOID   *Opaque,
+  IN  UINT32 Offset,
+  OUT UINT64 *Lo,
+  OUT UINT64 *Hi
+  )
+{
+  APPLE_ANS_DEVICE  *Device = Opaque;
+  UINTN             Addr    = Device->MailboxBase + Offset;
+  UINT64            R0;
+  UINT64            R1;
+
+#if defined (__aarch64__) || defined (MDE_CPU_AARCH64)
+  __asm__ volatile ("ldp %0, %1, [%2]" : "=r" (R0), "=r" (R1) : "r" (Addr) : "memory");
+#else
+  R0 = MmioRead64 (Addr);
+  R1 = MmioRead64 (Addr + 8);
+#endif
+  *Lo = R0;
+  *Hi = R1;
+}
+
+STATIC VOID
+AscMailboxWritePair (
+  IN VOID   *Opaque,
+  IN UINT32 Offset,
+  IN UINT64 Lo,
+  IN UINT64 Hi
+  )
+{
+  APPLE_ANS_DEVICE  *Device = Opaque;
+  UINTN             Addr    = Device->MailboxBase + Offset;
+
+#if defined (__aarch64__) || defined (MDE_CPU_AARCH64)
+  __asm__ volatile ("stp %0, %1, [%2]" : : "r" (Lo), "r" (Hi), "r" (Addr) : "memory");
+#else
+  MmioWrite64 (Addr, Lo);
+  MmioWrite64 (Addr + 8, Hi);
+#endif
+}
+
+STATIC VOID
 AscMailboxWrite32 (
   IN VOID   *Opaque,
   IN UINT32 Offset,
@@ -3376,9 +3418,13 @@ DiscoverHardware (
   BOOLEAN    T8103;
   BOOLEAN    T603x;
   BOOLEAN    T8142;
+  BOOLEAN    T8152;
   BOOLEAN    T604x;
+  BOOLEAN    AscV8;
   BOOLEAN    SecureQueueMap;
   BOOLEAN    SecureNvmeBar;
+  UINT64     MailboxBase;
+  UINT64     MailboxSize;
 #endif
 
 #if defined (APPLE_ANS_QEMU_TEST)
@@ -3457,6 +3503,15 @@ DiscoverHardware (
            (PropertyContains (RootNode, "compatible", "j614") ||
             PropertyContains (RootNode, "compatible", "j616")));
 #endif
+#if defined (SILICON_PLATFORM) && (SILICON_PLATFORM == 8152)
+  T8152 = TRUE;
+#else
+  T8152 = PropertyContains (AnsNode, "compatible", "t8152") ||
+          ((ArmIoNode != NULL) && PropertyContains (ArmIoNode, "compatible", "t8152")) ||
+          ((RootNode != NULL) && (PropertyContains (RootNode, "compatible", "j804") ||
+                                  PropertyContains (RootNode, "compatible", "j873")));
+#endif
+  AscV8 = T8152 || PropertyContains (AnsNode, "compatible", "ascwrap-v8");
   SecureQueueMap = T604x || T8142;
   NvmeStandardBase = NvmeBase;
   NvmeStandardSize = NvmeSize;
@@ -3511,8 +3566,52 @@ DiscoverHardware (
   } else if (SartVersion == 3) {
     *SartParams = &ntasi_sart_params_v3;
     SartMinimumSize = APPLE_ANS_SART_V3_MIN_SIZE;
+  } else if (SartVersion == 4) {
+    *SartParams = &ntasi_sart_params_v4;
+    SartMinimumSize = APPLE_ANS_SART_V4_MIN_SIZE;
   } else {
     return EFI_UNSUPPORTED;
+  }
+
+  MailboxBase = CpuBase + APPLE_ANS_MAILBOX_OFFSET;
+  MailboxSize = 0x1000u;
+  if (AscV8) {
+    UINT64  PoBase = 0;
+    UINT64  PoSize = 0;
+    UINT32  *MboxNumProp;
+    UINT32  MboxNum = 0;
+    UINT64  MboxOff;
+
+    if (dt_node_reg (AnsNode, 2, &PoBase, &PoSize) != 0) {
+      ANS_DEBUG ((DEBUG_ERROR, "AppleANS: ASCWrap-v8 post-office reg[2] unavailable\n"));
+      return EFI_NOT_FOUND;
+    }
+
+    MboxNumProp = dt_node_prop (AnsNode, "msgbox-mailbox-num", &PropertySize);
+    if ((MboxNumProp != NULL) && (PropertySize >= sizeof (*MboxNumProp))) {
+      MboxNum = *MboxNumProp;
+    }
+
+    // Match Aura src/asc.c: non-alias post-office aperture 1 (+0x10000) unless
+    // msgbox-using-alias is present (+0x20000); post-office stride 0x100/slot
+    // or +0x80 for single-mailbox blocks.
+    if (dt_node_prop (AnsNode, "msgbox-using-postoffice", &PropertySize) != NULL) {
+      MboxOff = (dt_node_prop (AnsNode, "msgbox-using-alias", &PropertySize) != NULL)
+                ? 0x20000ULL : 0x10000ULL;
+      MboxOff += (UINT64)MboxNum * 0x100ULL;
+    } else {
+      MboxOff = 0x10080ULL;
+    }
+
+    if ((PoSize < MboxOff + APPLE_ANS_MBOX_V8_MIN_SIZE) ||
+        !AppleAnsMmioRangeValid (PoBase + MboxOff, APPLE_ANS_MBOX_V8_MIN_SIZE, APPLE_ANS_MBOX_V8_MIN_SIZE))
+    {
+      ANS_DEBUG ((DEBUG_ERROR, "AppleANS: ASCWrap-v8 mailbox out of range po=%Lx/%Lx off=%Lx\n", PoBase, PoSize, MboxOff));
+      return EFI_DEVICE_ERROR;
+    }
+
+    MailboxBase = PoBase + MboxOff;
+    MailboxSize = APPLE_ANS_MBOX_V8_MIN_SIZE;
   }
 
   if (!AppleAnsMmioRangeValid (CpuBase, CpuSize, APPLE_ANS_CPU_MIN_SIZE) ||
@@ -3520,8 +3619,9 @@ DiscoverHardware (
       !AppleAnsMmioRangeValid (
          NvmeStandardBase,
          NvmeStandardSize,
-         (SecureQueueMap ? NTASI_ANS_REG_SECURE_IOQA :
-                           NTASI_ANS_REG_DB_IOCQ) +
+         (T8152 ? (NTASI_ANS_REG_SECURE_IOQA + NTASI_ANS_T8152_QUEUE_REG_SHIFT) :
+                  (SecureQueueMap ? NTASI_ANS_REG_SECURE_IOQA :
+                                    NTASI_ANS_REG_DB_IOCQ)) +
            sizeof (UINT32)
          ) ||
       !AppleAnsMmioRangeValid (SartBase, SartSize, SartMinimumSize))
@@ -3544,20 +3644,23 @@ DiscoverHardware (
     return EFI_DEVICE_ERROR;
   }
 
-  Device->CpuBase     = (UINTN)CpuBase;
+  Device->CpuBase          = (UINTN)CpuBase;
   Device->NvmeStandardBase = (UINTN)NvmeStandardBase;
-  Device->NvmeBase    = (UINTN)NvmeBase;
-  Device->SartBase    = (UINTN)SartBase;
-  Device->MailboxBase = Device->CpuBase + APPLE_ANS_MAILBOX_OFFSET;
-  Device->NvmeHw      = Legacy ? &ntasi_ans_hw_t8015 :
-                        (T604x ? &ntasi_ans_hw_t604x :
-                         (T8142 ? &ntasi_ans_hw_t8142 :
-                          ((T603x || T8103) ? &ntasi_ans_hw_t603x : &ntasi_ans_hw_t8103)));
-  *AscHw              = Legacy ? &ntasi_asc_hw_t8015 : &ntasi_asc_hw_v4;
+  Device->NvmeBase         = (UINTN)NvmeBase;
+  Device->SartBase         = (UINTN)SartBase;
+  Device->MailboxBase      = (UINTN)MailboxBase;
+  (VOID)MailboxSize;
+  Device->NvmeHw           = Legacy ? &ntasi_ans_hw_t8015 :
+                             (T8152 ? &ntasi_ans_hw_t8152 :
+                              (T604x ? &ntasi_ans_hw_t604x :
+                               (T8142 ? &ntasi_ans_hw_t8142 :
+                                ((T603x || T8103) ? &ntasi_ans_hw_t603x : &ntasi_ans_hw_t8103))));
+  *AscHw                   = Legacy ? &ntasi_asc_hw_t8015 :
+                             (AscV8 ? &ntasi_asc_hw_v8 : &ntasi_asc_hw_v4);
 
   ANS_DEBUG ((
     DEBUG_INFO,
-    "AppleANS: cpu=%Lx/%Lx mailbox=%lx nvme=%Lx/%Lx standard=%Lx/%Lx secure=%d sart=%Lx/%Lx legacy=%d t603x=%d t604x=%d t8142=%d sartv%d\n",
+    "AppleANS: cpu=%Lx/%Lx mailbox=%lx nvme=%Lx/%Lx standard=%Lx/%Lx secure=%d sart=%Lx/%Lx legacy=%d t603x=%d t604x=%d t8142=%d t8152=%d ascv8=%d sartv%d\n",
     CpuBase,
     CpuSize,
     Device->MailboxBase,
@@ -3572,6 +3675,8 @@ DiscoverHardware (
     T603x,
     T604x,
     T8142,
+    T8152,
+    AscV8,
     SartVersion
     ));
   return EFI_SUCCESS;
@@ -3585,15 +3690,17 @@ AppleNANDStorageDxeInitialize (
   )
 {
   STATIC CONST struct ntasi_asc_ops AscOps = {
-    .cpu_read32       = AscCpuRead32,
-    .cpu_write32      = AscCpuWrite32,
-    .mailbox_read32   = AscMailboxRead32,
-    .mailbox_read64   = AscMailboxRead64,
-    .mailbox_write64  = AscMailboxWrite64,
-    .dma_read_barrier = DmaBarrier,
-    .dma_write_barrier = DmaBarrier,
-    .service          = PollService,
-    .mailbox_write32  = AscMailboxWrite32,
+    .cpu_read32         = AscCpuRead32,
+    .cpu_write32        = AscCpuWrite32,
+    .mailbox_read32     = AscMailboxRead32,
+    .mailbox_write32    = AscMailboxWrite32,
+    .mailbox_read64     = AscMailboxRead64,
+    .mailbox_write64    = AscMailboxWrite64,
+    .mailbox_read_pair  = AscMailboxReadPair,
+    .mailbox_write_pair = AscMailboxWritePair,
+    .dma_read_barrier   = DmaBarrier,
+    .dma_write_barrier  = DmaBarrier,
+    .service            = PollService,
   };
   STATIC CONST struct ntasi_sart_runtime_ops SartOps = {
     .read32       = SartRead32,

@@ -10,6 +10,9 @@
 #define AURA_N1_ACPI_TABLE_ID "AURA813N"
 #define AURA_N1_READ_REQUEST UINT64_C(0x4e3152443332)
 #define AURA_N1_READ_ACK UINT64_C(0x4e3141434b31)
+#define AURA_N1_CAPS_ADDRESS UINT64_C(0x4e3143415053)
+#define AURA_N1_CAP_RELINK (1u << 0)
+#define AURA_N1_CAP_TLBI (1u << 1)
 
 /* Guarded EL2 census read; never falls back to direct guest MMIO. */
 int AuraN1Read32(void *context, uint64_t address, uint32_t *value);

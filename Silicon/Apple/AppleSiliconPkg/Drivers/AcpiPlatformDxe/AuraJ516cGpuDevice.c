@@ -94,8 +94,8 @@ AppleJ516cGpuTableAdmitted (
   IN     UINTN                        Size
   )
 {
-  UINT32              Chip;
-  UINT32              Board;
+  UINT32              Chip = 0;
+  UINT32              Board = 0;
   UINT64              Base[G15C_REGIONS];
   UINT64              Length[G15C_REGIONS];
   CHAR8               Name[40];
@@ -122,9 +122,10 @@ AppleJ516cGpuTableAdmitted (
 
   if (!AuraDtReadU32 ("/chosen", "chip-id", &Chip) ||
       !AuraDtReadU32 ("/chosen", "board-id", &Board) ||
-      (Chip != 0x6031) || (Board != 0x46))
+      !(((Chip == 0x6031) && (Board == 0x46)) ||
+        ((Chip == 0x6030) && (Board == 0x04))))
   {
-    DEBUG ((DEBUG_WARN, "Aura J516c GPU: chip/board mismatch; withholding AURA6031\n"));
+    DEBUG ((DEBUG_WARN, "Aura G15 GPU: chip/board mismatch (0x%x/0x%x); withholding AURA603F\n", Chip, Board));
     return FALSE;
   }
 

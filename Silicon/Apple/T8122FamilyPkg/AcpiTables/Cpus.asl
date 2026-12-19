@@ -6,10 +6,10 @@
 
   Covers: t8122
 
-  UNVERIFIED. Every address, core count and window below is what the device
-  tree states; none of it has been read off this silicon by us, and no machine
-  in this family has been booted. Treat a successful build as evidence that the
-  package is self-consistent and nothing more.
+  J613 (16GB) boots Windows 11 with these values. The other machines in this
+  family (J433, J434, J504, J615) are UNVERIFIED: for them every value below is
+  what the device tree states or what was read on J613. Treat a successful
+  build as evidence that the package is self-consistent and nothing more.
 
   A separate SSDT rather than part of a board DSDT, because the CPU tree is a
   property of the die and the DSDT is a property of the board. Keeping it here
@@ -26,6 +26,59 @@
 
 DefinitionBlock ("Cpus.aml", "SSDT", 0x02, "Apple", "T8122CPU", 0x8122) {
     Scope (\_SB) {
+    // Per-processor low power states (PSCI 1.1 FFixedHW).
+    Name (PLPI, Package () {
+        0, // Version
+        0, // Level Index
+        2, // Count
+        Package () { // Architectural WFI
+            1, // Min residency (uS)
+            1, // Wake latency (uS)
+            1, // Flags (Enabled)
+            0, // Arch Context Flags (retention)
+            0, // Residency Counter Frequency
+            0, // No parent state
+            ResourceTemplate () {
+                Register (FFixedHW,
+                    32,                  // Bit Width
+                    0,                   // Bit Offset
+                    0x00000000FFFFFFFF,  // Architectural WFI
+                    4                    // Access Size (QWord)
+                )
+            },
+            ResourceTemplate () { // Null Residency Counter
+                Register (SystemMemory, 0, 0, 0, 0)
+            },
+            ResourceTemplate () { // Null Usage Counter
+                Register (SystemMemory, 0, 0, 0, 0)
+            },
+            "WFI"
+        },
+        Package () { // PSCI 1.1 CPU_SUSPEND CorePowerDown
+            100, // Min residency (uS)
+            30,  // Wake latency (uS)
+            1,   // Flags (Enabled)
+            0,   // Arch Context Flags (retention)
+            0,   // Residency Counter Frequency
+            0,   // No parent state
+            ResourceTemplate () {
+                Register (FFixedHW,
+                    32,                  // Bit Width
+                    0,                   // Bit Offset
+                    0x0000000000010000,  // PSCI CPU_SUSPEND power_state
+                    4                    // Access Size (QWord)
+                )
+            },
+            ResourceTemplate () { // Null Residency Counter
+                Register (SystemMemory, 0, 0, 0, 0)
+            },
+            ResourceTemplate () { // Null Usage Counter
+                Register (SystemMemory, 0, 0, 0, 0)
+            },
+            "CorePowerDown"
+        }
+    })
+
     Device (DIE0) {
         Name (_HID, "ACPI0010")
         Name (_UID, 0)
@@ -40,6 +93,7 @@ DefinitionBlock ("Cpus.aml", "SSDT", 0x02, "Apple", "T8122CPU", 0x8122) {
                 Name (_UID, 0)
                 Name (_STR, Unicode ("Apple M3 Efficiency Core 0"))
                 Name (_DDN, "Apple M3 Efficiency Core 0")
+                Method (_LPI, 0, NotSerialized) { Return (PLPI) }
                 Method (_STA) { Return (0xF) }
             }
 
@@ -48,6 +102,7 @@ DefinitionBlock ("Cpus.aml", "SSDT", 0x02, "Apple", "T8122CPU", 0x8122) {
                 Name (_UID, 1)
                 Name (_STR, Unicode ("Apple M3 Efficiency Core 1"))
                 Name (_DDN, "Apple M3 Efficiency Core 1")
+                Method (_LPI, 0, NotSerialized) { Return (PLPI) }
                 Method (_STA) { Return (0xF) }
             }
 
@@ -56,6 +111,7 @@ DefinitionBlock ("Cpus.aml", "SSDT", 0x02, "Apple", "T8122CPU", 0x8122) {
                 Name (_UID, 2)
                 Name (_STR, Unicode ("Apple M3 Efficiency Core 2"))
                 Name (_DDN, "Apple M3 Efficiency Core 2")
+                Method (_LPI, 0, NotSerialized) { Return (PLPI) }
                 Method (_STA) { Return (0xF) }
             }
 
@@ -64,6 +120,7 @@ DefinitionBlock ("Cpus.aml", "SSDT", 0x02, "Apple", "T8122CPU", 0x8122) {
                 Name (_UID, 3)
                 Name (_STR, Unicode ("Apple M3 Efficiency Core 3"))
                 Name (_DDN, "Apple M3 Efficiency Core 3")
+                Method (_LPI, 0, NotSerialized) { Return (PLPI) }
                 Method (_STA) { Return (0xF) }
             }
         }
@@ -78,6 +135,7 @@ DefinitionBlock ("Cpus.aml", "SSDT", 0x02, "Apple", "T8122CPU", 0x8122) {
                 Name (_UID, 4)
                 Name (_STR, Unicode ("Apple M3 Performance Core 0"))
                 Name (_DDN, "Apple M3 Performance Core 0")
+                Method (_LPI, 0, NotSerialized) { Return (PLPI) }
                 Method (_STA) { Return (0xF) }
             }
 
@@ -86,6 +144,7 @@ DefinitionBlock ("Cpus.aml", "SSDT", 0x02, "Apple", "T8122CPU", 0x8122) {
                 Name (_UID, 5)
                 Name (_STR, Unicode ("Apple M3 Performance Core 1"))
                 Name (_DDN, "Apple M3 Performance Core 1")
+                Method (_LPI, 0, NotSerialized) { Return (PLPI) }
                 Method (_STA) { Return (0xF) }
             }
 
@@ -94,6 +153,7 @@ DefinitionBlock ("Cpus.aml", "SSDT", 0x02, "Apple", "T8122CPU", 0x8122) {
                 Name (_UID, 6)
                 Name (_STR, Unicode ("Apple M3 Performance Core 2"))
                 Name (_DDN, "Apple M3 Performance Core 2")
+                Method (_LPI, 0, NotSerialized) { Return (PLPI) }
                 Method (_STA) { Return (0xF) }
             }
 
@@ -102,6 +162,7 @@ DefinitionBlock ("Cpus.aml", "SSDT", 0x02, "Apple", "T8122CPU", 0x8122) {
                 Name (_UID, 7)
                 Name (_STR, Unicode ("Apple M3 Performance Core 3"))
                 Name (_DDN, "Apple M3 Performance Core 3")
+                Method (_LPI, 0, NotSerialized) { Return (PLPI) }
                 Method (_STA) { Return (0xF) }
             }
         }

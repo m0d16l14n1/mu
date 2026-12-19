@@ -519,12 +519,18 @@ typedef struct {
 // machine, so they live beside the machine rather than in this file: see
 // Include/Platform/NtasiMediaJ414s.h and Docs/PLATFORMS.md.
 //
+#if defined (SILICON_PLATFORM) && (SILICON_PLATFORM == 6030)
+#include <Platform/NtasiMediaJ514s.h>
+#define NTASI_MEDIA_MCA_OEM_ID  "J514MCA"
+#else
 #include <Platform/NtasiMediaJ414s.h>
+#define NTASI_MEDIA_MCA_OEM_ID  "J414MCA"
+#endif
 
 STATIC CONST NTASI_MEDIA_DEVICE  mNtasiMediaDevices[] = {
  #if NTASI_ENABLE_MCA_PUBLICATION
   {
-    "MCA0", "NTAS0080", "J414MCA",
+    "MCA0", "NTAS0080", NTASI_MEDIA_MCA_OEM_ID,
     mNtasiMcaWindows, ARRAY_SIZE (mNtasiMcaWindows),
     mNtasiMcaInterrupts, ARRAY_SIZE (mNtasiMcaInterrupts),
     mNtasiMcaProperties, ARRAY_SIZE (mNtasiMcaProperties)

@@ -19,6 +19,12 @@
 #define NTASI_ASC_MBOX_I2A_RECV1   0x838u
 #define NTASI_T8015_MBOX_A2I_CONTROL 0x108u
 #define NTASI_T8015_MBOX_I2A_CONTROL 0x10cu
+#define NTASI_ASC_V8_MBOX_A2I_CONTROL 0x000u
+#define NTASI_ASC_V8_MBOX_I2A_CONTROL 0x004u
+#define NTASI_ASC_V8_MBOX_A2I_SEND0   0x040u
+#define NTASI_ASC_V8_MBOX_A2I_SEND1   0x048u
+#define NTASI_ASC_V8_MBOX_I2A_RECV0   0x050u
+#define NTASI_ASC_V8_MBOX_I2A_RECV1   0x058u
 
 /*
  * I2A_CONTROL bit 0 lets the coprocessor post to the AP. An RTKit idle (macOS before a sleep,
@@ -49,10 +55,12 @@ struct ntasi_asc_hw {
     uint32_t a2i_send1;
     uint32_t i2a_recv0;
     uint32_t i2a_recv1;
+    bool paired_128bit;
 };
 
 extern const struct ntasi_asc_hw ntasi_asc_hw_v4;
 extern const struct ntasi_asc_hw ntasi_asc_hw_t8015;
+extern const struct ntasi_asc_hw ntasi_asc_hw_v8;
 
 struct ntasi_asc_ops {
     uint32_t (*cpu_read32)(void *opaque, uint32_t offset);
@@ -60,6 +68,10 @@ struct ntasi_asc_ops {
     uint32_t (*mailbox_read32)(void *opaque, uint32_t offset);
     uint64_t (*mailbox_read64)(void *opaque, uint32_t offset);
     void (*mailbox_write64)(void *opaque, uint32_t offset, uint64_t value);
+    void (*mailbox_read_pair)(void *opaque, uint32_t offset,
+                              uint64_t *lo, uint64_t *hi);
+    void (*mailbox_write_pair)(void *opaque, uint32_t offset,
+                               uint64_t lo, uint64_t hi);
     void (*dma_read_barrier)(void *opaque);
     void (*dma_write_barrier)(void *opaque);
     void (*service)(void *opaque);

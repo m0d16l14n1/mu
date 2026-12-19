@@ -14,7 +14,9 @@ AuraN1Read32 (
   ARM_HVC_ARGS  Call;
 
   (VOID)Context;
-  if ((Value == NULL) || ((Address & 3) != 0)) {
+  if ((Value == NULL) ||
+      ((Address != AURA_N1_CAPS_ADDRESS) && ((Address & 3) != 0)))
+  {
     return -1;
   }
 

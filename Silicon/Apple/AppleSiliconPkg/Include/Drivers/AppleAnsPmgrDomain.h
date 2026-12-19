@@ -151,12 +151,25 @@ AppleAnsPmgrResolveDomainEx (
   UINT32        TupleIndex;
 
   PmgrNode = dt_get ("/arm-io/pmgr");
+  Devices  = (PmgrNode != NULL) ? dt_node_prop (PmgrNode, "devices", &DevicesLength) : NULL;
+  if ((PmgrNode == NULL) || (Devices == NULL) || (DevicesLength < NTASI_PMGR_DEVICE_SIZE)) {
+    //
+    // T8152 (Apple M6) moves the PMGR power-domain table ("devices" +
+    // "ps-groups") from /arm-io/pmgr (pmgr2,arch) to /arm-io/pmgr-child.
+    // Mirror Aura's src/pmgr.c fallback cleanly without changing older SoCs.
+    //
+    dt_node_t  *ChildNode = dt_get ("/arm-io/pmgr-child");
+    if (ChildNode != NULL) {
+      PmgrNode = ChildNode;
+      Devices  = dt_node_prop (PmgrNode, "devices", &DevicesLength);
+    }
+  }
+
   if (PmgrNode == NULL) {
     DEBUG ((Quiet ? DEBUG_VERBOSE : DEBUG_ERROR, "%a: \"/arm-io/pmgr\" ADT node not found; cannot resolve %a\n", Tag, DomainName));
     return EFI_NOT_FOUND;
   }
 
-  Devices = dt_node_prop (PmgrNode, "devices", &DevicesLength);
   if ((Devices == NULL) || (DevicesLength < NTASI_PMGR_DEVICE_SIZE)) {
     DEBUG ((Quiet ? DEBUG_VERBOSE : DEBUG_ERROR, "%a: \"/arm-io/pmgr\" has no usable \"devices\" property\n", Tag));
     return EFI_NOT_FOUND;

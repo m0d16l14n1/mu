@@ -21,6 +21,7 @@
 #include <PiDxe.h>
 #include <Guid/FileInfo.h>
 #include <Guid/GlobalVariable.h>
+#include <Guid/ImageAuthentication.h>
 #include <Library/AppleDTLib.h>
 #include <Library/ArmHvcLib.h>
 #include <Library/BaseLib.h>
@@ -2443,6 +2444,29 @@ AuroraCsmEntryPoint (
   (void)SystemTable;
 
   DEBUG ((DEBUG_ERROR, "\r\n=== AURORA CSM (x86/x86_64 Legacy BIOS + UEFI x64 Runtime) ===\r\n"));
+
+  // UEFI Class-2/3 mutual exclusion: refuse to run unverified x86/x64 CSM code
+  // whenever UEFI Secure Boot is Enforced (SecureBoot == 1).
+  if (gRT != NULL) {
+    UINT8       SbVal = 0;
+    UINTN       SbSz  = sizeof (SbVal);
+    EFI_STATUS  SbSt;
+
+    SbSt = gRT->GetVariable (EFI_SECURE_BOOT_MODE_NAME, &gEfiGlobalVariableGuid, NULL, &SbSz, &SbVal);
+    if (!EFI_ERROR (SbSt) && (SbSz == sizeof (SbVal)) && (SbVal == SECURE_BOOT_MODE_ENABLE)) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "[AURORA CSM] BLOCKED: UEFI Secure Boot is Enforced (SecureBoot=1). Switch Secure Boot to Audit/Disabled in AuroraBios to use CSM.\r\n"
+        ));
+      if (gST != NULL && gST->ConOut != NULL) {
+        gST->ConOut->OutputString (
+                       gST->ConOut,
+                       L"Aurora CSM blocked: UEFI Secure Boot is Enforced. Disable Secure Boot in Aurora Setup.\r\n"
+                       );
+      }
+      return EFI_SECURITY_VIOLATION;
+    }
+  }
 
   // Disarm the UEFI 5-minute BDS boot watchdog so interactive x86 OSes stay live indefinitely
   if (gBS != NULL) {

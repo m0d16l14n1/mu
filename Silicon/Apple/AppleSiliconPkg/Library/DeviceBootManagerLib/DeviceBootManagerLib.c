@@ -16,6 +16,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 
 #include <Guid/EventGroup.h>
 #include <Guid/GlobalVariable.h>
+#include <Guid/ImageAuthentication.h>
 #include <Guid/MsBootMenuGuid.h>
 
 #include <IndustryStandard/Acpi.h>
@@ -1782,10 +1783,42 @@ AuroraSyncAcpiCsrt (
 
   if (FixedPcdGet32 (PcdAppleSocIdentifier) == 0x8152u) {
     //
-    // J804 always uses the carrier's emulated GICv3 (including its GICv2m MSI
-    // frame for SDXC) and has no native AIC3 CSRT table. Never strip GICv2m.
+    // Legacy carrier-only J804 builds omit CPUAcpiTables.inf (no CSRT in FV)
+    // and rely on the carrier's emulated GICv3 + GICv2m MSI frame for SDXC.
+    // Unified 4-tier J804 builds include T8152FamilyPkg/AcpiTables/CSRT.aslc
+    // inside PcdSocAcpiTableStorageFile and participate in CSRT/NV2 sync.
     //
-    return;
+    CONST EFI_GUID  *SocAcpiGuid = (CONST EFI_GUID *)PcdGetPtr (PcdSocAcpiTableStorageFile);
+    EFI_HANDLE      *CheckFvs    = NULL;
+    UINTN           CheckCount   = 0;
+    BOOLEAN         FoundSocAcpi = FALSE;
+
+    if ((SocAcpiGuid != NULL) &&
+        !EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiFirmwareVolume2ProtocolGuid, NULL, &CheckCount, &CheckFvs)))
+    {
+      UINTN  FvI;
+      for (FvI = 0; (FvI < CheckCount) && !FoundSocAcpi; FvI++) {
+        EFI_FIRMWARE_VOLUME2_PROTOCOL  *Fv = NULL;
+        EFI_FV_FILETYPE                Ft;
+        EFI_FV_FILE_ATTRIBUTES         Fa;
+        UINT32                         Fs;
+        UINTN                          Sz = 0;
+
+        if (!EFI_ERROR (gBS->HandleProtocol (CheckFvs[FvI], &gEfiFirmwareVolume2ProtocolGuid, (VOID **)&Fv)) &&
+            (Fv != NULL) &&
+            !EFI_ERROR (Fv->ReadFile (Fv, SocAcpiGuid, NULL, &Sz, &Ft, &Fa, &Fs)))
+        {
+          FoundSocAcpi = TRUE;
+        }
+      }
+      if (CheckFvs != NULL) {
+        gBS->FreePool (CheckFvs);
+      }
+    }
+
+    if (!FoundSocAcpi) {
+      return;
+    }
   }
 
   Status = gBS->LocateProtocol (&gEfiAcpiTableProtocolGuid, NULL, (VOID **)&AcpiTable);
@@ -1828,17 +1861,18 @@ AuroraSyncAcpiCsrt (
     return;
   }
 
-  // Load the SoC CSRT table from PcdSocAcpiTableStorageFile and install it so
-  // Windows binds HalExtAppleInterruptController (AicHal) to native AIC3.
+  // Load the board or SoC CSRT table from PcdDeviceAcpiTableStorageFile /
+  // PcdSocAcpiTableStorageFile and install it so Windows binds
+  // HalExtAppleInterruptController (AicHal) to native AIC3.
   {
-    EFI_HANDLE  *FvHandles = NULL;
-    UINTN       FvCount    = 0;
-    UINTN       FvIdx;
-    CONST EFI_GUID  *AcpiFileGuid = (CONST EFI_GUID *)PcdGetPtr (PcdSocAcpiTableStorageFile);
-
-    if (AcpiFileGuid == NULL) {
-      return;
-    }
+    EFI_HANDLE      *FvHandles = NULL;
+    UINTN           FvCount    = 0;
+    UINTN           FvIdx;
+    CONST EFI_GUID  *AcpiFileGuids[2] = {
+      (CONST EFI_GUID *)PcdGetPtr (PcdDeviceAcpiTableStorageFile),
+      (CONST EFI_GUID *)PcdGetPtr (PcdSocAcpiTableStorageFile),
+    };
+    UINTN           GuidIdx;
 
     Status = gBS->LocateHandleBuffer (
                     ByProtocol,
@@ -1851,50 +1885,57 @@ AuroraSyncAcpiCsrt (
       return;
     }
 
-    for (FvIdx = 0; FvIdx < FvCount && !HasCsrt; FvIdx++) {
-      EFI_FIRMWARE_VOLUME2_PROTOCOL  *Fv = NULL;
-      UINTN                          Instance;
-
-      if (EFI_ERROR (gBS->HandleProtocol (FvHandles[FvIdx], &gEfiFirmwareVolume2ProtocolGuid, (VOID **)&Fv)) ||
-          Fv == NULL) {
+    for (GuidIdx = 0; GuidIdx < ARRAY_SIZE (AcpiFileGuids) && !HasCsrt; GuidIdx++) {
+      CONST EFI_GUID  *AcpiFileGuid = AcpiFileGuids[GuidIdx];
+      if (AcpiFileGuid == NULL) {
         continue;
       }
 
-      for (Instance = 0; ; Instance++) {
-        VOID    *Buffer = NULL;
-        UINTN   Size    = 0;
-        UINT32  Auth    = 0;
+      for (FvIdx = 0; FvIdx < FvCount && !HasCsrt; FvIdx++) {
+        EFI_FIRMWARE_VOLUME2_PROTOCOL  *Fv = NULL;
+        UINTN                          Instance;
 
-        Status = Fv->ReadSection (
-                       Fv,
-                       AcpiFileGuid,
-                       EFI_SECTION_RAW,
-                       Instance,
-                       &Buffer,
-                       &Size,
-                       &Auth
-                       );
-        if (EFI_ERROR (Status) || Buffer == NULL) {
-          break;
+        if (EFI_ERROR (gBS->HandleProtocol (FvHandles[FvIdx], &gEfiFirmwareVolume2ProtocolGuid, (VOID **)&Fv)) ||
+            Fv == NULL) {
+          continue;
         }
 
-        if (Size >= sizeof (EFI_ACPI_DESCRIPTION_HEADER)) {
-          EFI_ACPI_DESCRIPTION_HEADER  *Hdr = (EFI_ACPI_DESCRIPTION_HEADER *)Buffer;
-          if (Hdr->Signature == SIGNATURE_32 ('C', 'S', 'R', 'T')) {
-            UINTN       NewKey = 0;
-            EFI_STATUS  InstSt = AcpiTable->InstallAcpiTable (AcpiTable, Buffer, Size, &NewKey);
-            DEBUG ((
-              DEBUG_ERROR,
-              "[Bds] AuroraBios Virtualization=Disabled -> installed native AIC3 CSRT table (size=%u, %r)\n",
-              (UINT32)Size,
-              InstSt
-              ));
-            HasCsrt = !EFI_ERROR (InstSt);
-            FreePool (Buffer);
+        for (Instance = 0; ; Instance++) {
+          VOID    *Buffer = NULL;
+          UINTN   Size    = 0;
+          UINT32  Auth    = 0;
+
+          Status = Fv->ReadSection (
+                         Fv,
+                         AcpiFileGuid,
+                         EFI_SECTION_RAW,
+                         Instance,
+                         &Buffer,
+                         &Size,
+                         &Auth
+                         );
+          if (EFI_ERROR (Status) || Buffer == NULL) {
             break;
           }
+
+          if (Size >= sizeof (EFI_ACPI_DESCRIPTION_HEADER)) {
+            EFI_ACPI_DESCRIPTION_HEADER  *Hdr = (EFI_ACPI_DESCRIPTION_HEADER *)Buffer;
+            if (Hdr->Signature == SIGNATURE_32 ('C', 'S', 'R', 'T')) {
+              UINTN       NewKey = 0;
+              EFI_STATUS  InstSt = AcpiTable->InstallAcpiTable (AcpiTable, Buffer, Size, &NewKey);
+              DEBUG ((
+                DEBUG_ERROR,
+                "[Bds] AuroraBios Virtualization=Disabled -> installed native AIC3 CSRT table (size=%u, %r)\n",
+                (UINT32)Size,
+                InstSt
+                ));
+              HasCsrt = !EFI_ERROR (InstSt);
+              FreePool (Buffer);
+              break;
+            }
+          }
+          FreePool (Buffer);
         }
-        FreePool (Buffer);
       }
     }
 
@@ -3122,6 +3163,24 @@ AuroraClearBootCornerBanner (
 
 STATIC
 BOOLEAN
+AuroraIsSecureBootEnforced (
+  VOID
+  )
+{
+  UINT8       SbVal = 0;
+  UINTN       Size  = sizeof (SbVal);
+  EFI_STATUS  Status;
+
+  if (gRT == NULL) {
+    return FALSE;
+  }
+
+  Status = gRT->GetVariable (EFI_SECURE_BOOT_MODE_NAME, &gEfiGlobalVariableGuid, NULL, &Size, &SbVal);
+  return (!EFI_ERROR (Status) && (Size == sizeof (SbVal)) && (SbVal == SECURE_BOOT_MODE_ENABLE));
+}
+
+STATIC
+BOOLEAN
 AuroraCheckBiosBootRequest (
   VOID
   )
@@ -3144,6 +3203,13 @@ AuroraCheckBiosBootRequest (
   HaveCfg = (AuroraLoadEspBiosConfig (&Cfg) || AuroraLoadNvramBiosConfig (&Cfg));
   if (HaveCfg) {
     CsmEnabled = (Cfg.CsmEnable != 0u);
+    if (CsmEnabled && AuroraIsSecureBootEnforced ()) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "[Bds] CSM suppressed: UEFI Secure Boot is Enforced (ignoring CsmEnable=1, 'C' hotkey, and CSM target)\n"
+        ));
+      CsmEnabled = FALSE;
+    }
   }
 
   // 1. Always check pending boot hotkey (F2 / F12 / DEL / ESC / B = Setup, C = Direct CSM ISO boot).
@@ -3341,6 +3407,11 @@ AuroraBuildCsmBootOption (
   UINTN                              FvCount    = 0;
   UINTN                              I;
   EFI_STATUS                         Status     = EFI_NOT_FOUND;
+
+  if (AuroraIsSecureBootEnforced ()) {
+    DEBUG ((DEBUG_ERROR, "[Bds] Refusing to build Aurora CSM boot option while UEFI Secure Boot is Enforced\n"));
+    return EFI_SECURITY_VIOLATION;
+  }
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiFirmwareVolume2ProtocolGuid, NULL, &FvCount, &FvHandles);
   if (EFI_ERROR (Status)) {

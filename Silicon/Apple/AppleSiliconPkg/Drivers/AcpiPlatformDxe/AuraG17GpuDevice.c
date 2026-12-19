@@ -53,10 +53,11 @@ STATIC CONST BOOLEAN  mExact[G17_REGIONS]   = { FALSE, FALSE, FALSE, FALSE, TRUE
 
 /* aura-win's measurement of the loaded GPU firmware (windows_esp_boot.c):
  * /chosen/aura,windows-gpu-fw-v1 = build, __TEXT size, __TEXT base, SHA-256.
- * The 27.2 DATA sizes are admitted only with build 26B123, the one firmware
- * whose tables AppleAgxWddm's common26 profile carries. */
+ * The 27.2 and 27.3 DATA sizes are admitted only with the matching measured
+ * builds whose tables AppleAgxWddm's common26 profile carries. */
 #define G17_FW_MARKER        "aura,windows-gpu-fw-v1"
 #define G17_FW_BUILD_26B123  0x0026B123U
+#define G17_FW_BUILD_26C62   0x00026C62U
 
 typedef struct {
   UINT32   Build;
@@ -68,6 +69,7 @@ typedef struct {
 STATIC CONST G17_DATA_LAYOUT  mDataLayouts[] = {
   { 0,                   FALSE, 0x134000, 0x130000 }, /* macOS 26.x (25G76) */
   { G17_FW_BUILD_26B123, TRUE,  0x0C0000, 0x0B4000 }, /* macOS 27.2 (26B123) */
+  { G17_FW_BUILD_26C62,  TRUE,  0x0C0000, 0x0B8000 }, /* macOS 27.3 (26C60/26C62) */
 };
 
 #pragma pack(1)
