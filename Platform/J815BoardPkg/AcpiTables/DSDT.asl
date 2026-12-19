@@ -52,7 +52,7 @@
                 0x20,               // Bit Width
                 0x00,               // Bit Offset
                 0x01010000,         // PSCI cluster retention state
-                0x03,               // Access Size (DWord)
+                4,                  // Access Size (QWord)
                 )
             },
             ResourceTemplate() { // Null Residency Counter
@@ -84,7 +84,7 @@
                 0x20,               // Bit Width
                 0x00,               // Bit Offset
                 0xFFFFFFFF,         // Architectural WFI
-                0x03,               // Access Size (DWord)
+                4,                  // Access Size (QWord)
                 )
             },
             ResourceTemplate() { // Null Residency Counter
@@ -107,7 +107,7 @@
                 0x20,               // Bit Width
                 0x00,               // Bit Offset
                 0x00000000,         // PSCI CPU_SUSPEND standby retention (StateType=0)
-                0x03,               // Access Size (DWord)
+                4,                  // Access Size (QWord)
                 )
             },
             ResourceTemplate() { // Null Residency Counter

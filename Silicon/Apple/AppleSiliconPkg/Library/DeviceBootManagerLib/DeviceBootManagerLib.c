@@ -2381,6 +2381,8 @@ AuroraApplyPerformanceProfileAcpi (
   UINT16                  TargetEMhz;
   UINT16                  TargetPMhz;
 
+  (VOID)AcpiTable;
+
   if (Profile == AURORA_PROFILE_PERFORMANCE) {
     TargetPsv  = 3682u;  // 95 C
     TargetEMhz = 2940u;
@@ -2424,14 +2426,10 @@ AuroraApplyPerformanceProfileAcpi (
       continue;
     }
 
+    /* Patch fixed-width _PSV/_CPC integers in place to avoid EfiACPIReclaimMemory churn (S4). */
+    Copy = (UINT8 *)TableHdr;
     OrigLen = TableHdr->Length;
     CopyMem (OrigOemId, TableHdr->OemTableId, sizeof (OrigOemId));
-
-    Copy = AllocateCopyPool (OrigLen, TableHdr);
-    if (Copy == NULL) {
-      Index++;
-      continue;
-    }
 
     for (Off = 36u; Off + 8u <= OrigLen; Off++) {
       if ((Copy[Off] == 0x08u) &&
@@ -2477,28 +2475,21 @@ AuroraApplyPerformanceProfileAcpi (
     }
 
     if ((PsvPatched > 0u) || (CppcPatched > 0u)) {
-      UINTN       NewKey = 0;
-      EFI_STATUS  St     = AcpiTable->UninstallAcpiTable (AcpiTable, TableKey);
-      if (!EFI_ERROR (St)) {
-        Reinstalled = TRUE;
-        St          = AcpiTable->InstallAcpiTable (AcpiTable, Copy, OrigLen, &NewKey);
-      }
+      TableHdr->Checksum = 0u;
+      TableHdr->Checksum = CalculateCheckSum8 ((CONST UINT8 *)TableHdr, OrigLen);
       DEBUG ((
         DEBUG_ERROR,
-        "[Bds] AuroraBios PerformanceProfile=%u -> patched _PSV=%u (%u zones) _CPC (%u cores) in %.8a (%r)\n",
+        "[Bds] AuroraBios PerformanceProfile=%u -> patched _PSV=%u (%u zones) _CPC (%u cores) in place in %.8a\n",
         Profile,
         TargetPsv,
         PsvPatched,
         CppcPatched,
-        OrigOemId,
-        St
+        OrigOemId
         ));
     }
 
-    FreePool (Copy);
-    if (!Reinstalled) {
-      Index++;
-    }
+    (VOID)Reinstalled;
+    Index++;
   }
 }
 
@@ -2525,32 +2516,80 @@ AuroraClearInstalledFadtS0Idle (
     return;
   }
 
+  /* Patch in place to avoid EfiACPIReclaimMemory churn before OS launch (S4). */
   for (Index = 0; ; Index++) {
     TableHdr = NULL;
     TableKey = 0;
     Status   = AcpiSdt->GetAcpiTable (Index, &TableHdr, &Version, &TableKey);
     if (EFI_ERROR (Status)) {
-      return;
-    }
-    if ((TableHdr != NULL) && (TableHdr->Signature == SIGNATURE_32 ('F', 'A', 'C', 'P'))) {
       break;
     }
-  }
+    if (TableHdr == NULL) {
+      continue;
+    }
 
-  if (TableHdr->Length < OFFSET_OF (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE, Flags) + sizeof (UINT32)) {
+    if ((TableHdr->Signature == SIGNATURE_32 ('F', 'A', 'C', 'P')) &&
+        (TableHdr->Length >= OFFSET_OF (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE, Flags) + sizeof (UINT32)))
+    {
+      Fadt = (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE *)TableHdr;
+      if ((Fadt->Flags & EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE) != 0u) {
+        Fadt->Flags           &= ~EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE;
+        Fadt->Header.Checksum  = 0u;
+        Fadt->Header.Checksum  = CalculateCheckSum8 ((CONST UINT8 *)Fadt, Fadt->Header.Length);
+        DEBUG ((
+          DEBUG_ERROR,
+          "[Bds] AuroraBios SleepMode -> cleared FADT LOW_POWER_S0_IDLE_CAPABLE in place (flags=0x%08x)\n",
+          Fadt->Flags
+          ));
+      }
+    } else if ((TableHdr->Signature == EFI_ACPI_6_3_SECONDARY_SYSTEM_DESCRIPTION_TABLE_SIGNATURE) &&
+               (CompareMem (TableHdr->OemTableId, "AURALPS0", 8) == 0))
+    {
+      /* Disable \_SB.LPS0 (_STA Return(0x0F) -> Return(0x00)) in place. */
+      UINT8  *Raw = (UINT8 *)TableHdr;
+      UINTN  Off;
+      for (Off = 36u; Off + 10u <= TableHdr->Length; Off++) {
+        if ((Raw[Off] == 0x14u) && (Raw[Off + 1u] == 0x09u) &&
+            (Raw[Off + 2u] == '_') && (Raw[Off + 3u] == 'S') &&
+            (Raw[Off + 4u] == 'T') && (Raw[Off + 5u] == 'A') &&
+            (Raw[Off + 6u] == 0x00u) && (Raw[Off + 7u] == 0xA4u) &&
+            (Raw[Off + 8u] == 0x0Au) && (Raw[Off + 9u] == 0x0Fu))
+        {
+          Raw[Off + 9u]      = 0x00u;
+          TableHdr->Checksum = 0u;
+          TableHdr->Checksum = CalculateCheckSum8 (Raw, TableHdr->Length);
+          DEBUG ((
+            DEBUG_ERROR,
+            "[Bds] AuroraBios SleepMode -> disabled AURALPS0 _STA in place\n"
+            ));
+          break;
+        }
+      }
+    }
+  }
+}
+
+STATIC
+VOID
+AuroraRevokeHiberWriteMarker (
+  VOID
+  )
+{
+  dt_node_t  *Chosen = dt_get ("/chosen");
+  UINTN      Len     = 0;
+  VOID       *Prop;
+
+  if (Chosen == NULL) {
     return;
   }
 
-  /* Patch in place to avoid EfiACPIReclaimMemory churn before OS launch (S4). */
-  Fadt = (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE *)TableHdr;
-  if ((Fadt->Flags & EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE) != 0u) {
-    Fadt->Flags           &= ~EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE;
-    Fadt->Header.Checksum  = 0u;
-    Fadt->Header.Checksum  = CalculateCheckSum8 ((CONST UINT8 *)Fadt, Fadt->Header.Length);
+  Prop = (VOID *)dt_prop (Chosen, "aura,windows-hiber-write-v1", &Len);
+  if ((Prop != NULL) && (Len == sizeof (UINT32))) {
+    UINT32  Zero = 0u;
+    CopyMem (Prop, &Zero, sizeof (Zero));
     DEBUG ((
       DEBUG_ERROR,
-      "[Bds] AuroraBios SleepMode -> cleared FADT LOW_POWER_S0_IDLE_CAPABLE in place (flags=0x%08x)\n",
-      Fadt->Flags
+      "[Bds] AuroraBios SleepMode -> revoked /chosen/aura,windows-hiber-write-v1 (S4 disabled)\n"
       ));
   }
 }
@@ -2623,6 +2662,10 @@ AuroraApplySleepPolicy (
 
   if (!WantS0ix) {
     AuroraClearInstalledFadtS0Idle (AcpiTable, AcpiSdt);
+  }
+
+  if (!WantS4) {
+    AuroraRevokeHiberWriteMarker ();
   }
 
   if (DoLimit) {

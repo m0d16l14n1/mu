@@ -242,6 +242,8 @@ typedef struct {
   UINT64                         EspWriteStartLba[8];
   UINT64                         EspWriteEndLba[8];
   UINTN                          EspWriteRangeCount;
+  BOOLEAN                        HiberWriteRangeValid;
+  UINTN                          HiberWriteRangeIndex;
 } APPLE_ANS_DEVICE;
 
 /* J815 leaves PcdAppleAnsFat32DataWriteVolumeLabel empty. */

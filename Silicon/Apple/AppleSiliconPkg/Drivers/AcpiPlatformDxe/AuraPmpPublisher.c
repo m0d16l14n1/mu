@@ -457,6 +457,25 @@ AuraInstallPmpTable (
     return EFI_INVALID_PARAMETER;
   }
 
+  /*
+   * Safety gate: if Aura started PMP at EL2 and fenced PMP MMIO / dart-pmp
+   * (/chosen/aura,windows-pmp-v1 == 1), do not publish \_SB.PMP0 so guest
+   * ApplePmp.sys cannot fault on unmapped PMP registers.
+   */
+  Chosen = dt_get ("/chosen");
+  if (Chosen != NULL) {
+    UINTN       PmpFlagLen = 0;
+    CONST VOID  *PmpFlag   = dt_prop (Chosen, "aura,windows-pmp-v1", &PmpFlagLen);
+    if ((PmpFlag != NULL) && (PmpFlagLen == sizeof (UINT32))) {
+      UINT32  El2Owned = 0;
+      CopyMem (&El2Owned, PmpFlag, sizeof (El2Owned));
+      if (El2Owned == 1u) {
+        DEBUG ((DEBUG_INIT | DEBUG_INFO, "Aura PMP: EL2 owns PMP (aura,windows-pmp-v1=1); skipping AURAPMP0\n"));
+        return EFI_NOT_FOUND;
+      }
+    }
+  }
+
   ArmIo = dt_get ("/arm-io");
   if (ArmIo == NULL) {
     return EFI_NOT_FOUND;

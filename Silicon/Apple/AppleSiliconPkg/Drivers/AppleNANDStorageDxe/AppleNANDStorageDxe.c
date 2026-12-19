@@ -259,6 +259,8 @@ typedef struct {
   UINT64                            EspWriteStartLba[8];
   UINT64                            EspWriteEndLba[8];
   UINTN                             EspWriteRangeCount;
+  BOOLEAN                           HiberWriteRangeValid;
+  UINTN                             HiberWriteRangeIndex;
   BOOLEAN                           WriteOccurred;
   BOOLEAN                           WriteRejectLogged;
   UINT32                            PartitionReadSeen;
@@ -1560,6 +1562,8 @@ AnsReadBlocks (
   return Status;
 }
 
+STATIC BOOLEAN AnsHiberWriteRequested (VOID);
+
 STATIC BOOLEAN
 AnsLbaRangeInEsp (
   IN CONST APPLE_ANS_DEVICE  *Device,
@@ -1576,6 +1580,9 @@ AnsLbaRangeInEsp (
   for (Index = 0; Index < Device->EspWriteRangeCount; Index++) {
     UINT64  Start = Device->EspWriteStartLba[Index];
     UINT64  End   = Device->EspWriteEndLba[Index];
+    if (Device->HiberWriteRangeValid && (Index == Device->HiberWriteRangeIndex) && !AnsHiberWriteRequested ()) {
+      continue;
+    }
     if ((Lba >= Start) && (Lba <= End) && ((UINT64)Blocks <= (End - Lba + 1ULL))) {
       return TRUE;
     }
@@ -1995,6 +2002,8 @@ AnsScanEspWriteRanges (
       } else if (Device->EspWriteRangeCount >= ARRAY_SIZE (Device->EspWriteStartLba)) {
         ANS_DEBUG ((DEBUG_WARN, "AppleANS: no free write range for the NTFS volume; hibernation writes stay blocked\n"));
       } else {
+        Device->HiberWriteRangeValid                         = TRUE;
+        Device->HiberWriteRangeIndex                         = Device->EspWriteRangeCount;
         Device->EspWriteStartLba[Device->EspWriteRangeCount] = Entry->StartingLBA;
         Device->EspWriteEndLba[Device->EspWriteRangeCount]   = Entry->EndingLBA;
         Device->EspWriteRangeCount++;
