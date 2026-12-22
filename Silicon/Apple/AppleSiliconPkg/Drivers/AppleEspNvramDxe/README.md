@@ -28,6 +28,25 @@ Services:
     authenticated / time-authenticated / hardware-error-record variables, and
     `MemoryTypeInformation`.
 
+## Slot files are rewritten in place
+
+Every slot file has one fixed size: `nvram_{a,b}.bin` are 256 KiB, the largest
+snapshot, with zeros after the payload; `authvars_{a,b}.bin` are the store plus
+its header. A flush rewrites the older slot in place. It never deletes, creates
+or resizes a file that already has its size.
+
+Windows keeps the ESP mounted, with its allocation table cached, across
+hibernation and Fast Startup, and this driver runs on the boot that resumes it.
+If a flush moved clusters there, the resumed system would write through a stale
+table and damage the volume.
+
+- The first flush gives both slots their size, even if no variable changed. Do
+  not update this firmware while a hibernation image is pending.
+- A torn write leaves a slot whose CRC or zero padding is wrong. The reader
+  rejects it and uses the other slot.
+- Firmware from before this change rejects padded slots. After a downgrade it
+  starts without saved variables.
+
 ## Deterministic Internal ESP Volume Binding
 
 To prevent external media from hijacking boot variables or handle enumeration

@@ -379,6 +379,64 @@ OpenBoundEspRoot (
 
 STATIC
 EFI_STATUS
+GetEspFileSize (
+  IN  EFI_FILE_PROTOCOL  *File,
+  OUT UINT64             *OutSize
+  )
+{
+  EFI_STATUS     Status;
+  EFI_FILE_INFO  *Info;
+  UINTN          InfoSize;
+
+  InfoSize = sizeof (EFI_FILE_INFO) + 256u;
+  Info     = AllocateZeroPool (InfoSize);
+  if (Info == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
+  if (Status == EFI_BUFFER_TOO_SMALL) {
+    FreePool (Info);
+    Info = AllocateZeroPool (InfoSize);
+    if (Info == NULL) {
+      return EFI_OUT_OF_RESOURCES;
+    }
+
+    Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
+  }
+
+  if (!EFI_ERROR (Status)) {
+    *OutSize = Info->FileSize;
+  }
+
+  FreePool (Info);
+  return Status;
+}
+
+STATIC
+BOOLEAN
+EspFileHasSize (
+  IN EFI_FILE_PROTOCOL  *Root,
+  IN CONST CHAR16       *Path,
+  IN UINTN              Len
+  )
+{
+  EFI_STATUS         Status;
+  EFI_FILE_PROTOCOL  *File = NULL;
+  UINT64             FileSize;
+
+  Status = Root->Open (Root, &File, (CHAR16 *)Path, EFI_FILE_MODE_READ, 0);
+  if (EFI_ERROR (Status) || (File == NULL)) {
+    return FALSE;
+  }
+
+  Status = GetEspFileSize (File, &FileSize);
+  File->Close (File);
+  return !EFI_ERROR (Status) && (FileSize == (UINT64)Len);
+}
+
+STATIC
+EFI_STATUS
 ReadEspFileBounded (
   IN  EFI_FILE_PROTOCOL  *Root,
   IN  CONST CHAR16       *Path,
@@ -388,8 +446,6 @@ ReadEspFileBounded (
 {
   EFI_STATUS         Status;
   EFI_FILE_PROTOCOL  *File = NULL;
-  EFI_FILE_INFO      *Info = NULL;
-  UINTN              InfoSize;
   UINT64             FileSize;
   UINT8              *Buf;
   UINTN              TotalRead;
@@ -402,33 +458,11 @@ ReadEspFileBounded (
     return EFI_NOT_FOUND;
   }
 
-  InfoSize = sizeof (EFI_FILE_INFO) + 256u;
-  Info     = AllocateZeroPool (InfoSize);
-  if (Info == NULL) {
-    File->Close (File);
-    return EFI_OUT_OF_RESOURCES;
-  }
-
-  Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
-  if (Status == EFI_BUFFER_TOO_SMALL) {
-    FreePool (Info);
-    Info = AllocateZeroPool (InfoSize);
-    if (Info == NULL) {
-      File->Close (File);
-      return EFI_OUT_OF_RESOURCES;
-    }
-
-    Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
-  }
-
+  Status = GetEspFileSize (File, &FileSize);
   if (EFI_ERROR (Status)) {
-    FreePool (Info);
     File->Close (File);
     return Status;
   }
-
-  FileSize = Info->FileSize;
-  FreePool (Info);
 
   if ((FileSize < APPLE_ESP_NVRAM_HEADER_SIZE) || (FileSize > APPLE_ESP_NVRAM_MAX_BLOB_SIZE)) {
     File->Close (File);
@@ -460,6 +494,16 @@ ReadEspFileBounded (
   return EFI_SUCCESS;
 }
 
+//
+// Replace one slot of a dual-slot store. The other slot stays valid until this
+// one is complete, so a torn write only loses this slot's CRC.
+//
+// A slot file that already has the right size is rewritten in place. Windows
+// keeps this volume mounted, with its allocation table cached, across
+// hibernation and Fast Startup, and this driver runs on the boot that resumes
+// it. Deleting and creating the file there would move clusters behind the back
+// of the resumed system. Rewriting it touches only the file's own clusters.
+//
 STATIC
 EFI_STATUS
 WriteEspFileAtomicSlot (
@@ -473,6 +517,7 @@ WriteEspFileAtomicSlot (
   EFI_FILE_PROTOCOL  *Dir  = NULL;
   EFI_FILE_PROTOCOL  *Old  = NULL;
   EFI_FILE_PROTOCOL  *File = NULL;
+  UINT64             OldSize;
   UINTN              Written;
 
   Status = Root->Open (
@@ -488,33 +533,44 @@ WriteEspFileAtomicSlot (
 
   Dir->Close (Dir);
 
-  //
-  // Delete any pre-existing target slot file so shrinking blobs never retain
-  // stale trailing bytes in FAT32.
-  //
   Status = Root->Open (Root, &Old, (CHAR16 *)Path, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
   if (Status == EFI_SUCCESS) {
     if (Old == NULL) {
       return EFI_DEVICE_ERROR;
     }
 
-    Status = Old->Delete (Old);
-    if (Status != EFI_SUCCESS) {
+    Status = GetEspFileSize (Old, &OldSize);
+    if (EFI_ERROR (Status)) {
+      Old->Close (Old);
       return Status;
+    }
+
+    if (OldSize == (UINT64)Len) {
+      File = Old;
+    } else {
+      //
+      // Never leave the tail of a longer file behind the new data.
+      //
+      Status = Old->Delete (Old);
+      if (Status != EFI_SUCCESS) {
+        return Status;
+      }
     }
   } else if (Status != EFI_NOT_FOUND) {
     return Status;
   }
 
-  Status = Root->Open (
-                   Root,
-                   &File,
-                   (CHAR16 *)Path,
-                   EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
-                   0
-                   );
-  if (EFI_ERROR (Status) || (File == NULL)) {
-    return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
+  if (File == NULL) {
+    Status = Root->Open (
+                     Root,
+                     &File,
+                     (CHAR16 *)Path,
+                     EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                     0
+                     );
+    if (EFI_ERROR (Status) || (File == NULL)) {
+      return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
+    }
   }
 
   Written = 0;
@@ -534,6 +590,31 @@ WriteEspFileAtomicSlot (
   return Status;
 }
 
+//
+// Give the slot that was not written its final size too, with a copy of the
+// data that was just stored. After that no flush allocates or frees clusters.
+//
+STATIC
+VOID
+SettleOtherSlotSize (
+  IN EFI_FILE_PROTOCOL  *Root,
+  IN CONST CHAR16       *Path,
+  IN CONST UINT8        *Buf,
+  IN UINTN              Len
+  )
+{
+  EFI_STATUS  Status;
+
+  if (EspFileHasSize (Root, Path, Len)) {
+    return;
+  }
+
+  Status = WriteEspFileAtomicSlot (Root, Path, Buf, Len);
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((DEBUG_WARN, "AppleEspNvram: setting the size of %s failed: %r\n", Path, Status));
+  }
+}
+
 STATIC
 BOOLEAN
 ProbeAuthVarsSlot (
@@ -544,8 +625,6 @@ ProbeAuthVarsSlot (
 {
   EFI_STATUS            Status;
   EFI_FILE_PROTOCOL     *File = NULL;
-  EFI_FILE_INFO         *Info = NULL;
-  UINTN                 InfoSize;
   UINT64                FileSize;
   UINTN                 ExpectedSize;
   UINT8                 *Buf;
@@ -562,33 +641,11 @@ ProbeAuthVarsSlot (
     return FALSE;
   }
 
-  InfoSize = sizeof (EFI_FILE_INFO) + 256u;
-  Info     = AllocateZeroPool (InfoSize);
-  if (Info == NULL) {
+  if (EFI_ERROR (GetEspFileSize (File, &FileSize))) {
     File->Close (File);
     return FALSE;
   }
 
-  Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
-  if (Status == EFI_BUFFER_TOO_SMALL) {
-    FreePool (Info);
-    Info = AllocateZeroPool (InfoSize);
-    if (Info == NULL) {
-      File->Close (File);
-      return FALSE;
-    }
-
-    Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
-  }
-
-  if (EFI_ERROR (Status)) {
-    FreePool (Info);
-    File->Close (File);
-    return FALSE;
-  }
-
-  FileSize = Info->FileSize;
-  FreePool (Info);
   if (FileSize != (UINT64)ExpectedSize) {
     File->Close (File);
     return FALSE;
@@ -725,8 +782,12 @@ FlushAuthVarsStoreToEsp (
     return EFI_COMPROMISED_DATA;
   }
 
+  TotalLen   = sizeof (AURA_AUTHVARS_HEADER) + StoreSize;
   PayloadCrc = AuraSecBootCrc32 ((CONST UINT8 *)(UINTN)StoreAddr, StoreSize);
-  if (mHasAuthVarsOnEsp && (PayloadCrc == mAuthVarsLastPayloadCrc)) {
+  if (mHasAuthVarsOnEsp && (PayloadCrc == mAuthVarsLastPayloadCrc) &&
+      EspFileHasSize (Root, APPLE_ESP_AUTHVARS_SLOT_A_PATH, TotalLen) &&
+      EspFileHasSize (Root, APPLE_ESP_AUTHVARS_SLOT_B_PATH, TotalLen))
+  {
     return EFI_SUCCESS;
   }
 
@@ -747,8 +808,7 @@ FlushAuthVarsStoreToEsp (
                        (UINT32)OFFSET_OF (AURA_AUTHVARS_HEADER, HeaderCrc32)
                        );
 
-  TotalLen = sizeof (AURA_AUTHVARS_HEADER) + StoreSize;
-  Blob     = AllocatePool (TotalLen);
+  Blob = AllocatePool (TotalLen);
   if (Blob == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
@@ -764,9 +824,13 @@ FlushAuthVarsStoreToEsp (
                : APPLE_ESP_AUTHVARS_SLOT_B_PATH;
 
   Status = WriteEspFileAtomicSlot (Root, TargetPath, Blob, TotalLen);
-  FreePool (Blob);
-
   if (Status == EFI_SUCCESS) {
+    SettleOtherSlotSize (
+      Root,
+      (TargetSlot == APPLE_ESP_NVRAM_SLOT_A) ? APPLE_ESP_AUTHVARS_SLOT_B_PATH : APPLE_ESP_AUTHVARS_SLOT_A_PATH,
+      Blob,
+      TotalLen
+      );
     mAuthVarsActiveSlot     = TargetSlot;
     mAuthVarsGeneration     = NextGen;
     mAuthVarsLastPayloadCrc = PayloadCrc;
@@ -784,6 +848,7 @@ FlushAuthVarsStoreToEsp (
     DEBUG ((DEBUG_WARN, "AppleEspNvram: authvars flush to %s failed: %r\n", TargetPath, Status));
   }
 
+  FreePool (Blob);
   return Status;
 }
 
@@ -1225,7 +1290,11 @@ AppleEspNvramFlush (
     return EFI_DEVICE_ERROR;
   }
 
-  Blob = AllocatePool (BlobSize);
+  //
+  // The file always has the largest size a snapshot can reach; what the
+  // snapshot does not use is zero.
+  //
+  Blob = AllocateZeroPool (APPLE_ESP_NVRAM_MAX_BLOB_SIZE);
   if (Blob == NULL) {
     if (Views != NULL) {
       FreePool (Views);
@@ -1253,15 +1322,19 @@ AppleEspNvramFlush (
 
   //
   // Skip nvram_{a,b}.bin write when canonical payload CRC32 is unchanged and a
-  // valid snapshot already exists on ESP, but still persist raw 512 KiB
-  // authenticated variable store (\EFI\Aurora\authvars_{a,b}.bin) if dirty.
+  // valid snapshot already exists on ESP in files of the final size, but still
+  // persist raw 512 KiB authenticated variable store
+  // (\EFI\Aurora\authvars_{a,b}.bin) if dirty.
   //
   {
     BOOLEAN     WroteNvram    = FALSE;
     BOOLEAN     WroteAuthVars = FALSE;
     EFI_STATUS  AuthStatus;
 
-    if (mHasSnapshotOnEsp && (PayloadCrc == mLastFlushedPayloadCrc)) {
+    if (mHasSnapshotOnEsp && (PayloadCrc == mLastFlushedPayloadCrc) &&
+        EspFileHasSize (Root, APPLE_ESP_NVRAM_SLOT_A_PATH, APPLE_ESP_NVRAM_MAX_BLOB_SIZE) &&
+        EspFileHasSize (Root, APPLE_ESP_NVRAM_SLOT_B_PATH, APPLE_ESP_NVRAM_MAX_BLOB_SIZE))
+    {
       FreePool (Blob);
       Status = EFI_SUCCESS;
     } else {
@@ -1272,10 +1345,14 @@ AppleEspNvramFlush (
                    ? APPLE_ESP_NVRAM_SLOT_A_PATH
                    : APPLE_ESP_NVRAM_SLOT_B_PATH;
 
-      Status = WriteEspFileAtomicSlot (Root, TargetPath, Blob, BlobSize);
-      FreePool (Blob);
-
+      Status = WriteEspFileAtomicSlot (Root, TargetPath, Blob, APPLE_ESP_NVRAM_MAX_BLOB_SIZE);
       if (Status == EFI_SUCCESS) {
+        SettleOtherSlotSize (
+          Root,
+          (TargetSlot == APPLE_ESP_NVRAM_SLOT_A) ? APPLE_ESP_NVRAM_SLOT_B_PATH : APPLE_ESP_NVRAM_SLOT_A_PATH,
+          Blob,
+          APPLE_ESP_NVRAM_MAX_BLOB_SIZE
+          );
         mActiveSlot            = TargetSlot;
         mGeneration            = NextGen;
         mLastFlushedPayloadCrc = PayloadCrc;
@@ -1296,6 +1373,8 @@ AppleEspNvramFlush (
       } else {
         DEBUG ((DEBUG_WARN, "AppleEspNvram: flush to %s failed: %r\n", TargetPath, Status));
       }
+
+      FreePool (Blob);
     }
 
     AuthStatus = FlushAuthVarsStoreToEsp (Root, &WroteAuthVars);

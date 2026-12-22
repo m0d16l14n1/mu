@@ -24,7 +24,10 @@ class AuthVarsFlush(unittest.TestCase):
 
     def test_flush_warning_does_not_advance_either_slot(self):
         driver = (PKG / "Drivers/AppleEspNvramDxe/AppleEspNvramDxe.c").read_text()
-        writes = driver.split("Status = WriteEspFileAtomicSlot (")[1:]
+        # The copy that only gives the other slot its size does not count.
+        settle = driver.split("\nSettleOtherSlotSize (", 1)[1].split("\n}", 1)[0]
+        self.assertNotIn("Slot ", settle.replace("AtomicSlot ", ""))
+        writes = driver.replace(settle, "").split("Status = WriteEspFileAtomicSlot (")[1:]
         self.assertEqual(len(writes), 2)
         for write in writes:
             # Caching an unconfirmed CRC would suppress a retry of the same data.

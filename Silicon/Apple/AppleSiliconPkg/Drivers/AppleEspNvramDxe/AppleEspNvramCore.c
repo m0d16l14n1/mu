@@ -452,9 +452,21 @@ ParseAndWalk (
     return APPLE_ESP_NVRAM_ERR_CORRUPT;
   }
 
-  if ((size_t)Hdr.PayloadSize != (Len - APPLE_ESP_NVRAM_HEADER_SIZE)) {
+  if ((size_t)Hdr.PayloadSize > (Len - APPLE_ESP_NVRAM_HEADER_SIZE)) {
     return APPLE_ESP_NVRAM_ERR_CORRUPT;
   }
+
+  //
+  // A slot file keeps one fixed size, so the payload may be followed by zero
+  // padding. Anything else after the payload is not ours.
+  //
+  for (Offset = APPLE_ESP_NVRAM_HEADER_SIZE + (size_t)Hdr.PayloadSize; Offset < Len; Offset++) {
+    if (Buf[Offset] != 0u) {
+      return APPLE_ESP_NVRAM_ERR_CORRUPT;
+    }
+  }
+
+  Len = APPLE_ESP_NVRAM_HEADER_SIZE + (size_t)Hdr.PayloadSize;
 
   CalcPayCrc = AppleEspNvramCrc32 (Buf + APPLE_ESP_NVRAM_HEADER_SIZE, Hdr.PayloadSize);
   if (CalcPayCrc != Hdr.PayloadCrc32) {

@@ -283,6 +283,22 @@ TestDualSlotSelectionAndCorruptionRecovery (
   Bad[LenB] = 0xAA;
   assert (AppleEspNvramValidateBlob (Bad, LenB + 1u, NULL) == APPLE_ESP_NVRAM_ERR_CORRUPT);
 
+  // Zero padding up to a fixed file size -> same slot, same CRC, same choice
+  uint8_t  Padded[1024];
+  memset (Padded, 0, sizeof (Padded));
+  memcpy (Padded, SlotB, LenB);
+  assert (AppleEspNvramValidateBlob (Padded, sizeof (Padded), NULL) == APPLE_ESP_NVRAM_OK);
+  assert (AppleEspNvramSelectSlot (SlotA, LenA, Padded, sizeof (Padded), &Gen, &Crc) == APPLE_ESP_NVRAM_SLOT_B);
+  assert (Gen == 6ULL && Crc == CrcB);
+
+  // A torn rewrite in place: the end of an older, longer snapshot is still there
+  Padded[sizeof (Padded) - 1u] = 0x01;
+  assert (AppleEspNvramValidateBlob (Padded, sizeof (Padded), NULL) == APPLE_ESP_NVRAM_ERR_CORRUPT);
+  Padded[sizeof (Padded) - 1u] = 0x00;
+  Padded[LenB]                 = 0x01;
+  assert (AppleEspNvramValidateBlob (Padded, sizeof (Padded), NULL) == APPLE_ESP_NVRAM_ERR_CORRUPT);
+  assert (AppleEspNvramSelectSlot (SlotA, LenA, Padded, sizeof (Padded), &Gen, &Crc) == APPLE_ESP_NVRAM_SLOT_A);
+
   // Bad magic -> rejected
   memcpy (Bad, SlotB, LenB);
   Bad[0] ^= 1u;
