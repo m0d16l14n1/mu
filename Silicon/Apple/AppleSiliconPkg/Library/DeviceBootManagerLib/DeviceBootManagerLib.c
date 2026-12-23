@@ -99,6 +99,12 @@ AuroraApplyHardwareAndAcpiPolicies (
   );
 
 STATIC
+VOID
+AuroraPublishHibernationSupport (
+  VOID
+  );
+
+STATIC
 BOOLEAN
 AuroraLoadBiosConfig (
   OUT AURORA_BIOS_CONFIG  *Cfg
@@ -739,6 +745,7 @@ PostReadyToBoot (
   if (!BootCurrentIsInternalShell () && !BootCurrentIsAuroraBios ()) {
     AuroraApplyVirtualizationPolicy ();
     AuroraApplyHardwareAndAcpiPolicies ();
+    AuroraPublishHibernationSupport ();
   }
 
   return;
@@ -2707,6 +2714,41 @@ AuroraApplySleepPolicy (
       (UINT32)Cfg->SleepMode
       ));
   }
+}
+
+/**
+  Tell the OS whether this boot can bring a hibernated session back: the marker
+  AppleNANDStorageDxe acts on, as the sleep policy left it. Without it the image
+  is never marked used, so an OS that hibernates anyway loses the session and
+  leaves a stale image behind. The variable is volatile and always written, so
+  its absence means a firmware that says nothing about it.
+**/
+STATIC
+VOID
+AuroraPublishHibernationSupport (
+  VOID
+  )
+{
+  dt_node_t   *Chosen = dt_get ("/chosen");
+  UINTN       Length  = 0;
+  UINT32      Value   = 0;
+  CONST VOID  *Property;
+  EFI_STATUS  Status;
+
+  Property = (Chosen != NULL) ? dt_prop (Chosen, "aura,windows-hiber-write-v1", &Length) : NULL;
+  if ((Property != NULL) && (Length == sizeof (Value))) {
+    CopyMem (&Value, Property, sizeof (Value));
+    Value = (Value == 1u) ? 1u : 0u;
+  }
+
+  Status = gRT->SetVariable (
+                  L"AuroraHibernation",
+                  &gAuroraPlatformStateGuid,
+                  EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+                  sizeof (Value),
+                  &Value
+                  );
+  DEBUG ((DEBUG_ERROR, "[Bds] AuroraHibernation=%u: %r\n", Value, Status));
 }
 
 STATIC

@@ -70,6 +70,7 @@
   gEfiEventPreReadyToBootGuid
   gEfiEventAfterReadyToBootGuid
   gAppleMtpConsoleDevicePathGuid
+  gAuroraPlatformStateGuid
 
 [Protocols]
   gEfiAcpiSdtProtocolGuid           ## CONSUMES
